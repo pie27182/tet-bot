@@ -1,0 +1,27 @@
+{
+ "field": {
+  "holes": -19.17,
+  "rows with holes": -7.27,
+  "cells over holes": -3.17,
+  "steps": -3.82,
+  "steps of three and more": -3.29,
+  "height": -1.04,
+  "height over 8": -1.94,
+  "height over 12": -8.45,
+  "gaps in rows": -1.27,
+  "wells": -1.45,
+  "wells of three and more": -0.34,
+  "T-slots for one row": 2.47,
+  "T-slots for two": 18.81,
+  "cells below the top": 0.59
+ },
+ "attack": 12.24,
+ "row": -18.85,
+ "empty": 150,
+ "combo": 5.62,
+ "chain": 7.67,
+ "swap": -8.16,
+ "T wasted": -12.06,
+ "T held": 2.79,
+ "I held": 1.66
+}

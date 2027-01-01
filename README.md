@@ -14,6 +14,10 @@ messages ([tet-hgwire]). It knows nothing that other players do not see.
 `--host` takes servers that have the same accounts, and the first that is there is used. The bot ends when a connection
 is lost, so let whatever starts it start it again, such as systemd with `Restart=always`. `--help` has the rest.
 
+With `--room` it opens a room by itself and starts when somebody comes in, opens another if it loses that one, and takes
+orders only from those whom `--controller` names; `--room items` is one with items. That is how a server keeps bots:
+[`./pcbang bot`](https://github.com/pie27182/tet-pcbang#bots).
+
 It makes its account and a password by itself, and keeps that in `~/.config/tet4-bot/credentials/`. For an account that
 exists, give the password once in `TET4_BOT_PASSWORD`. A test server on the same computer without TLS needs
 `--host 127.0.0.1 --local-plaintext`.
@@ -29,7 +33,7 @@ Whisper a command to it, or write `!bot create` into the chat. The first who doe
 | `join 12`, `follow Alice` | goes to that room, or wherever Alice is |
 | `leave` | back to the lobby |
 | `team 1` | 0 to 3, while waiting; 0 is none |
-| `speed 80` | at most so many pieces a minute, 10 to 120 |
+| `speed 80` | at most so many pieces a minute, 10 to 240 |
 | `status`, `release`, `help` | |
 
 What changes the room waits for the end of the round. It plays No Item and Item without a map, with up to six players and
@@ -37,32 +41,35 @@ in teams. Race, Survival, Painting, maps and rooms with a password are still mis
 
 ## How it plays
 
-It falls, turns, holds and locks like a player, with a bag of its own (`--seed` repeats one). It guesses from the last 15
-seconds how strong the others are, and plays as fast and as hard as that, but not above `--speed`.
+It falls, turns, holds and locks like a player, with a bag of its own (`--seed` repeats one). Hold comes back as often
+and as many next pieces are seen as the best equipped player of the round has it: five times and two pieces if nobody
+bought more.
 
-Who chooses the moves:
+**What it looks for.** For each piece it tries all places that keys can reach, goes on from the best fields with the next
+pieces, and takes the move that leads to the best one: [search.py](bot/search.py). So it finds what this game pays for:
+four rows, T-spins with one to three rows, small ones too, these one after another, and combos. Other pieces that are
+turned into a gap are only good for the field, and an empty field brings nothing of its own, as in the original.
+What is good or bad is in [weights.json](bot/weights.json), found by letting the bot play against itself.
 
-- [Cold Clear](https://github.com/MinusKelvin/cold-clear), if it is there: `cargo build --release -p cc-tbp` in its folder
-  beside this one; or `cc-tbp` on the `PATH`, `TET4_BOT_ENGINE`, `--engine`. It is much stronger, and plays without items
-  only.
-- Else a small neural network, in plain Python.
+**How well it plays.** About as well as the others, so that both sides win rounds: [adaptive.py](bot/adaptive.py).
+
+- From the pieces they place and the rows they send it takes their speed and the skill it needs. With less skill it
+  looks less far ahead and slips more often.
+- In a round, whoever stands higher is pressed less, and it tries harder if that is itself.
+- From round to round it tries harder after it has lost and less after it has won. A beginner should win about every other
+  round, somebody very strong about one of three.
+- Against the strongest it does all it can, up to `--speed`.
 
 | `bot/` | |
 |---|---|
 | `player.py` | the lobby, rooms, chat and a round |
-| `engine.py`, `model.py`, `tetris-dqn.f32` | the places that a piece can reach, and which one the network takes |
-| `tbp.py` | Cold Clear, by the Tetris Bot Protocol |
-| `adaptive.py` | how strong the others are |
+| `search.py`, `weights.json` | which place is the best |
+| `engine.py` | the field, and the keys that bring a piece to its place |
+| `adaptive.py` | how strong the others are, and how well to play |
 | `items.py` | items |
 | `protocol.py`, `credentials.py`, `watched.py` | messages, the password, its field for those who watch |
 
 `pip install ".[test]"`, then `python -m unittest` lets it play on a server of [tet-gate].
-
-**To let something else choose,** make it speak the [Tetris Bot Protocol](https://github.com/tetris-bot-protocol/tbp-spec) and
-give it as `--engine`. Every move is checked: only what a player could do is played.
-
-The network is that of [nuno-faria/tetris-ai](https://github.com/nuno-faria/tetris-ai), its weights without the training,
-under the [MIT license](bot/tetris-dqn.LICENSE). Cold Clear is MPL-2.0 and not included.
 
 A part of [tet-pcbang](https://github.com/pie27182/tet-pcbang), which has the map and [the rules for changes][rules].
 
