@@ -8,6 +8,7 @@ from collections import deque
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest import mock
 
 import mino
 
@@ -431,12 +432,16 @@ class BotTest(ServerTest):
         self.assertEqual((bot.room_id, bot.room_host, len(bot.members)), (room, "Tet4Bot", 1))
         for command in "leave", "follow", "release":
             (await self.whispering("guest"))(command)
-        for _ in range(2):
-            await guest.join_room(room)
+        await guest.join_room(room)
+        with mock.patch("bot.player.ROUND_PAUSE", 2):       # time to leave before the next round
             await guest.room.hear(START)
             await guest.die(seat=0)
-            guest.room.say("Room_ExitRoomToS", member="guest")
-            await self.eventually(lambda: len(bot.members) == 1 and not bot.round_active)
+            await guest.room.hear("Room_OrderTypeLetsGameEndTetrisToC")
+            over = time.monotonic()
+            await guest.room.hear(START)
+            self.assertGreater(time.monotonic() - over, 1.8)
+        guest.room.say("Room_ExitRoomToS", member="guest")
+        await self.eventually(lambda: len(bot.members) == 1 and not bot.round_active)
         self.assertEqual((bot.room_id, bot.target, bot.follow), (room, None, None))
 
     async def test_follow_moves_with_target_between_rooms(self):

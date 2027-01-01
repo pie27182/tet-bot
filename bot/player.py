@@ -33,6 +33,7 @@ COMMANDS = frozenset(entry.split()[0] for entry in USAGE)
 HELP = "Commands: " + " | ".join(USAGE)
 OPTIONS = "N000MNN"
 AUTO_START_DELAY = .75
+ROUND_PAUSE = 6                                 # seconds after a round, for those who want to leave
 ITEM_MESSAGES = ("Room_OrderTypeItemUseTetris", "Room_OrderTypeItemReflectTetris",
                  "Room_OrderTypeSwitchMatrixTetris")
 
@@ -540,6 +541,8 @@ class Bot:
             self.leave_retry_at = 0
 
     def end_round(self):
+        if self.round_active:
+            self.start_attempt_at = time.monotonic() + ROUND_PAUSE
         self.round_active = False
         self.item_round = False
         self.board = self.falling = None

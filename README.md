@@ -35,7 +35,8 @@ names can do so. If nobody is named it is the first who does, until that player 
 | `speed 80` | at most so many pieces a minute, 10 to 240 |
 | `status`, `release`, `help` | |
 
-In a room it stays when all others have gone, and starts again as soon as somebody comes in. What changes the room waits
+In a room it stays when all others have gone, and starts again as soon as somebody comes in.
+As the host it waits six seconds after each round, so that one can leave. What changes the room waits
 for the end of the round. It plays No Item and Item without a map, with up to six players and
 in teams. Race, Survival, Painting, maps and rooms with a password are still missing.
 
