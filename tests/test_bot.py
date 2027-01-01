@@ -5,6 +5,7 @@ import random
 import time
 import unittest
 from collections import deque
+from math import inf
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -19,7 +20,7 @@ from bot.player import Bot, OUT, START
 from bot.engine import Bag, Board, Falling, GameRandom, Placement
 from bot.protocol import (SHARED_BAG, Failure, confirmed_piece_seed,
                              json_request, send_json)
-from bot.search import State, choose, pack, places, Move
+from bot.search import ONE_OF, SHAPES, Move, State, choose, features, learnt, pack, places, put
 from bot.watched import LAYOUT, field
 
 from .support import ServerTest
@@ -143,9 +144,9 @@ class EngineTest(unittest.TestCase):
         assert bot.target == 0 and not bot.leaving
         assert bot.game.sent == []
 
-    def test_defaults_are_strong_adaptive_model_and_auto_start(self):
+    def test_it_has_no_limit_and_starts_rounds_by_itself(self):
         bot = Bot(["127.0.0.1"], 1, "bot", "Tet4Bot", tls=False)
-        self.assertEqual((bot.ppm, bot.auto_start), (240, True))
+        self.assertEqual((bot.ppm, bot.auto_start), (inf, True))
 
     def test_generated_password_is_private_saved_and_reused(self):
         old = os.environ.pop("TET4_BOT_PASSWORD", None)
@@ -231,7 +232,8 @@ class EngineTest(unittest.TestCase):
         return *board.lock(falling.piece), move.spin
 
     def test_it_makes_a_spin_double(self):
-        _, lines, spin = self.play(drawn(".....#....", "###...####", "####.#####"), [0])
+        _, lines, spin = self.play(drawn(".....#....", "###...####", "####.#####",
+                                         "#########.", "#########."), [0])
         self.assertEqual((lines, spin), (2, 2))
 
     def test_it_makes_a_spin_triple(self):
@@ -242,6 +244,43 @@ class EngineTest(unittest.TestCase):
     def test_it_makes_four_rows_and_an_empty_field(self):
         after, lines, _ = self.play(drawn(*["####.#####"] * 4), [2])
         self.assertEqual((lines, after.rows), (4, Board().rows))
+
+    def test_it_finishes_a_perfect_clear_opener(self):
+        state, queue = State(pack(drawn("###....###", "###...####", "###..#####",
+                                        "###...####").rows)), [0, 2, 1]
+        while queue and state.field != pack(Board().rows):
+            move = choose(state, queue, width=16)
+            if move.hold and state.held is None:
+                state = state._replace(held=queue.pop(0))
+            elif move.hold:
+                queue[0], state = state.held, state._replace(held=queue[0])
+            queue.pop(0)
+            state = state._replace(field=put(state.field, SHAPES[move.kind][move.turn], move.place)[0])
+        self.assertEqual(state.field, pack(Board().rows))
+
+    def test_the_network_knows_a_good_field(self):
+        good, bad = drawn("###.######", "###.######"), drawn("###.######", ".#######..", "#.#.###.##")
+        good, bad = (learnt(pack(board.rows), features(pack(board.rows)), 0, False, 5, False, 1,
+                            *ONE_OF[None], *ONE_OF[0]) for board in (good, bad))
+        self.assertGreater(good, bad)
+
+    def test_it_does_not_always_play_the_same(self):
+        state, queue = State(pack(Board().rows)), [1, 5, 6]
+        moves = {choose(state, queue, random=random.Random(seed), **manner(1)) for seed in range(20)}
+        self.assertGreater(len(moves), 1)
+        # But never leaves the better move for a much worse one.
+        ready = State(pack(drawn(*["####.#####"] * 4).rows))
+        for seed in range(20):
+            move = choose(ready, [2, 5, 6], random=random.Random(seed), **manner(1))
+            self.assertEqual(put(ready.field, SHAPES[2][move.turn], move.place)[1], 4)
+
+    def test_it_sees_no_more_than_a_player(self):
+        bot = Bot(["127.0.0.1"], 1, "bot", "Tet4Bot", tls=False)
+        bot.upcoming, *rest = (bot.bag.next() for _ in range(10))
+        bot.preview = deque(rest)
+        self.assertEqual(bot.seen(), [bot.upcoming, rest[0]])
+        bot.sees = 6
+        self.assertEqual(bot.seen(), [bot.upcoming, *rest[:5]])
 
     def test_hold_only_as_often_as_allowed(self):
         state = State(pack(drawn(*["####.#####"] * 4).rows), held=2, swaps=1)
@@ -304,7 +343,6 @@ class EngineTest(unittest.TestCase):
         less, more = manner(skill_for(.1)), manner(skill_for(.3))
         self.assertLess(less["width"] * less["depth"], more["width"] * more["depth"])
         self.assertGreater(less["slips"], more["slips"])
-        self.assertEqual(manner(1)["slips"], 0)
 
     def test_gravity_and_lock_use_time(self):
         board = Board()
