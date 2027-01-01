@@ -12,8 +12,8 @@ LEAD = .8                           # who stands higher is pressed less, by this
 LESSON = .25                        # what a lost round adds to the effort
 WINS, STRONG = (.45, .65), 100      # rounds to win: against a beginner, and who sends so many rows
 # Rows sent with each piece by skill, from 0 to 1, if it sees two next pieces or six: measured.
-ROWS = {2: (.02, .08, .33, .48, .53), 6: (.02, .11, .52, .76, .82)}
-SLIPS = 32                          # in the unit of weights.json
+ROWS = {2: (0, .06, .36, .51, .53), 6: (.01, .15, .53, .75, .79)}
+SLIPS, SHADE = 32, 1                # in the unit of weights.json: a beginner's, and anybody's
 
 
 def bounded(value, low=0.0, high=1.0):
@@ -67,8 +67,8 @@ def skill_for(rows, sees=6):
 
 def manner(skill):
     """How a skill thinks: what choose() in search.py takes."""
-    return dict(width=round(2 + 38 * skill ** 2), depth=round(1 + 6 * skill),
-                slips=SLIPS * (1 - skill) ** 2)
+    return dict(width=round(2 + 14 * skill ** 2), depth=round(1 + 6 * skill),
+                slips=SHADE + SLIPS * (1 - skill) ** 2)
 
 
 class Adaptation:

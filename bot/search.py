@@ -28,8 +28,12 @@ ALL, PAIRS, CARRY = CELLS | WALLS, every_row(0x0FF8), every_row(0x2000)
 ORIGINS = (1 << BASE + ROW * (ROWS - 4)) - 1
 SPAWN, FREE_ROWS = 1 << (18 + FLOOR) * ROW + 3 + LEFT, 17
 T, O, I, HALF = 0, 1, 2, (2, 5, 6)              # HALF: turned twice, the same cells again
+CLOSER, RULE = 3, .4        # the network sees so many times the width; what the weights still count
 WEIGHTS = json.loads(Path(__file__).with_name("weights.json").read_text())
 OF_FIELD = tuple(WEIGHTS["field"].values())     # in the order of features()
+NETWORK = json.loads(Path(__file__).with_name("network.json").read_text())
+COLUMNS = [every_row(1 << LEFT + x) for x in range(10)]
+ONE_OF = {kind: tuple(float(kind == each) for each in range(7)) for kind in (None, *range(7))}
 
 
 def shifts(kind):
@@ -172,6 +176,20 @@ def features(field):
             ready[1], ready[2], covered.bit_count())
 
 
+def learnt(field, known, *others):
+    """The rows that a field will send from now on, as the network learnt it from games of the bot
+    against itself. known: its features()."""
+    covered = field & CELLS
+    for step in (16, 32, 64, 128, 256):
+        covered |= covered >> step
+    values = (*known, *[(covered & column).bit_count() for column in COLUMNS], *others, 1)
+    *layers, last = NETWORK                     # of weights for each neuron, the last one added
+    for layer in layers:
+        values = [max(0, sum(map(mul, weights, values))) for weights in layer]
+        values.append(1)
+    return sum(map(mul, last[0], values))
+
+
 class State(NamedTuple):
     field: int
     held: int | None = None
@@ -194,22 +212,25 @@ class Move(NamedTuple):
                 for shift in SHIFTS[self.kind][self.turn]}
 
 
-def choose(state, queue, *, start=None, players=2, seconds=0, width=24, depth=7, slips=0, until=inf,
-           random=random):
+def choose(state, queue, *, start=None, players=2, seconds=0, sees=2, width=16, depth=7, slips=0,
+           until=inf, random=random):
     """The best move for the first piece of the queue, or None if there is no place for it.
     start: where that piece is by now, with its rotation, x and y;
-    width: how many fields go on after each piece; slips: by how much the value of a move is
-    misjudged; until: the time.monotonic() after which no further piece is tried."""
+    sees: how many next pieces one sees here; width: how many fields go on after each piece;
+    slips: by how much the value of a move is misjudged; until: the time.monotonic() after which no
+    further piece is tried."""
     W = WEIGHTS
-    sent = [W["attack"] * mino.sent(kind, players, seconds) for kind in range(16)]
-    by_combo = [W["attack"] * mino.sent_by_combo(row, players, seconds) for row in range(11)]
+    sent = [mino.sent(kind, players, seconds) for kind in range(16)]
+    by_combo = [mino.sent_by_combo(row, players, seconds) for row in range(11)]
     of_held = {T: W["T held"], I: W["I held"]}
     swap = W["swap"] if state.swaps < inf else 0
     at = start and (start.rotation, 1 << (SEEN - 1 - start.y) * ROW + start.x + LEFT)
-    going, best = [(0, 0, None, state)], None   # what it has brought, pieces used, first move, now
+    more = 1 + min(6, max(0, int(seconds - 45) // 15)) / 10     # how much more a clear sends by now
+    going, best = [(0, 0, None, state, 0)], None    # what it has brought, pieces used, first move,
+                                                    # now, and the rows sent
     for ahead in range(min(depth, len(queue))):
         reached = {}
-        for gained, used, first, now in going:
+        for gained, used, first, now, rows in going:
             field, held, swaps, combo, again = now
             options = []
             piece = queue[used] if used < len(queue) else None      # None: not seen yet
@@ -222,25 +243,41 @@ def choose(state, queue, *, start=None, players=2, seconds=0, width=24, depth=7,
             for kind, kept, left, after, before, hold in options:
                 for turn, place, spin in places(field, kind, None if ahead or hold else at):
                     there, lines = put(field, SHAPES[kind][turn], place)
-                    gain, row, chain = before, 0, again
+                    gain, row, chain, brought = before, 0, again, rows
                     if lines:
                         row, chain = combo + 1, lines == 4 or spin > 0
-                        gain += (W["row"] * lines + sent[mino.kind(lines, spin, again)]
-                                 + by_combo[min(row, 10)] + (there == WALLS and W["empty"]))
+                        sends = sent[mino.kind(lines, spin, again)] + by_combo[min(row, 10)]
+                        brought += sends
+                        gain += W["row"] * lines + W["attack"] * sends + (there == WALLS and W["empty"])
                     if kind == T and not (lines and spin):
                         gain += W["T wasted"]
                     if not ahead:
                         first = Move(hold, kind, turn, place, spin)
-                        gain += slips and slips * -log(-log(random.random() or .5))
+                        slip = slips and slips * -log(-log(random.random() or .5))
+                        gain, brought = gain + slip, slip / W["attack"] + brought
                     then = State(there, kept, left, row, chain)
-                    score = (gain + sum(map(mul, OF_FIELD, features(there))) + W["combo"] * min(row, 10)
-                             + W["chain"] * chain + of_held.get(kept, 0))
-                    if (then, after) not in reached or reached[then, after][0] < score:
-                        reached[then, after] = score, gain, after, first, then
+                    before_it = reached.get((then, after))
+                    if before_it is None:
+                        known = features(there)
+                        worth = (sum(map(mul, OF_FIELD, known)) + W["combo"] * min(row, 10)
+                                 + W["chain"] * chain + of_held.get(kept, 0))
+                    elif before_it[0] < gain:
+                        known, worth = before_it[-2:]
+                    else:
+                        continue
+                    reached[then, after] = gain, after, first, then, brought, known, worth
         if not reached:
             break
-        ranked = nlargest(width, reached.values(), key=itemgetter(0))
-        best, going = ranked[0][3], [each[1:] for each in ranked]
+        # The weights find those worth a closer look, then the network judges, too.
+        ranked = []
+        for each in nlargest(width * CLOSER, reached.values(), key=lambda each: each[0] + each[-1]):
+            gain, used, _, now, rows, known, worth = each
+            score = (RULE * (gain + worth) / W["attack"] + (1 - RULE) * rows + learnt(
+                now.field, known, min(now.combo, 10), now.again, min(now.swaps, 6), sees > 2, more,
+                *ONE_OF[now.held], *ONE_OF[queue[used] if used < len(queue) else None]))
+            ranked.append((score, each[:5]))
+        ranked = nlargest(width, ranked, key=itemgetter(0))
+        best, going = ranked[0][1][2], [each for _, each in ranked]
         if monotonic() > until:
             break
     return best

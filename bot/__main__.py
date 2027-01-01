@@ -6,7 +6,7 @@ import ipaddress
 import logging
 
 from .credentials import credential_path, password_for, save_password
-from .player import FASTEST, Bot
+from .player import Bot
 from .protocol import Failure
 
 
@@ -20,8 +20,8 @@ def main():
     parser.add_argument("--nick", default="Tet4Bot", help="nickname when setting up a new account")
     parser.add_argument("--controller", action="append", default=[], metavar="NICK",
                         help="restrict chat control to this nickname (repeatable)")
-    parser.add_argument("--speed", type=int, choices=range(10, FASTEST + 1), default=FASTEST,
-                        metavar="PPM", help="most pieces a minute")
+    parser.add_argument("--speed", type=int, metavar="PPM",
+                        help="most pieces a minute (default: as fast as it can)")
     parser.add_argument("--seed", type=int, help="override the local game seed for a replay")
     parser.add_argument("--register", action="store_true",
                         help="create the account (automatic when no password is saved)")

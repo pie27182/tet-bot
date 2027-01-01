@@ -22,8 +22,9 @@ exists, give the password once in `TET4_BOT_PASSWORD`. A test server on the same
 
 ## Talk to it
 
-Whisper to it in the chat, in the original or in the browser: `/w Tet4Bot create`. Only those whom `--controller NICKNAME`
-names can do so. If nobody is named it is the first who does, until that player is gone.
+Whisper to it in the chat, in the original or in the browser: `/w Tet4Bot create`. It obeys the first who tells it to do
+something, until that player whispers `release` or has left the server. Then it stays where it is, plays on, and
+obeys the next. With `--controller NICKNAME` it obeys nobody else.
 
 | | |
 |---|---|
@@ -32,7 +33,7 @@ names can do so. If nobody is named it is the first who does, until that player 
 | `follow Alice`, `follow` | goes wherever Alice is, or you |
 | `leave` | back to the lobby |
 | `team 1` | 0 to 3, while waiting; 0 is none |
-| `speed 80` | at most so many pieces a minute, 10 to 240 |
+| `speed 80` | at most so many pieces a minute, 10 or more |
 | `status`, `release`, `help` | |
 
 In a room it stays when all others have gone, and starts again as soon as somebody comes in.
@@ -42,15 +43,26 @@ in teams. Race, Survival, Painting, maps and rooms with a password are still mis
 
 ## How it plays
 
-It falls, turns, holds and locks like a player, with a bag of its own (`--seed` repeats one). Hold comes back as often
-and as many next pieces are seen as the best equipped player of the round has it: five times and two pieces if nobody
-bought more.
+It falls, turns, holds and locks like a player, no key faster than the picture, 60 in a second. It gets
+[the same pieces as the others][shared] if all in the room can share them, else from a bag of its own (`--seed` repeats
+one). It looks no further ahead than a player sees. Hold comes back as often and as many next pieces are seen as the best
+equipped player of the round has it: five times and two pieces if nobody bought more.
 
-**What it looks for.** For each piece it tries all places that keys can reach, goes on from the best fields with the next
-pieces, and takes the move that leads to the best one: [search.py](bot/search.py). So it finds what this game pays for:
-four rows, T-spins with one to three rows, small ones too, these one after another, and combos. Other pieces that are
-turned into a gap are only good for the field, and an empty field brings nothing of its own, as in the original.
-What is good or bad is in [weights.json](bot/weights.json), found by letting the bot play against itself.
+**How it chooses.** For each piece it tries all places that keys can reach, goes on from the best fields with the next
+pieces, and takes the move that leads to the best one: [search.py](bot/search.py). Which field is good it has learnt:
+
+- A small neural network, [network.json](bot/network.json), says how many rows a field will still send. It learnt that
+  from millions of fields in games of the bot against itself.
+- [weights.json](bot/weights.json) finds the fields worth showing to it, and counts a little beside it. These numbers
+  come from games against itself, too.
+
+The rest are rules: where a piece can go, what a clear sends, and how well to play against whom.
+
+What it is for is what this game pays for: four rows, T-spins with one to three rows, small ones too, these one after
+another, and combos. Other pieces are turned into gaps where that helps the field. An empty field sends nothing of its own
+here (0x4e3650), and only a T counts as a spin (0x57d940). The bot still empties the field when it sees a way.
+
+Between moves that are about as good it takes one or another, so no two games are the same.
 
 **How well it plays.** About as well as the others, so that both sides win rounds: [adaptive.py](bot/adaptive.py).
 
@@ -59,12 +71,12 @@ What is good or bad is in [weights.json](bot/weights.json), found by letting the
 - In a round, whoever stands higher is pressed less, and it tries harder if that is itself.
 - From round to round it tries harder after it has lost and less after it has won. A beginner should win about every other
   round, somebody very strong about one of three.
-- Against the strongest it does all it can, up to `--speed`.
+- Against the strongest it does all it can, as fast as keys and its computer allow, or up to `--speed`.
 
 | `bot/` | |
 |---|---|
 | `player.py` | the lobby, rooms, chat and a round |
-| `search.py`, `weights.json` | which place is the best |
+| `search.py`, `network.json`, `weights.json` | which place is the best |
 | `engine.py` | the field, and the keys that bring a piece to its place |
 | `adaptive.py` | how strong the others are, and how well to play |
 | `items.py` | items |
@@ -77,4 +89,5 @@ A part of [tet-pcbang](https://github.com/pie27182/tet-pcbang), which has the ma
 [tet-mino]: https://github.com/pie27182/tet-mino
 [tet-hgwire]: https://github.com/pie27182/tet-hgwire
 [tet-gate]: https://github.com/pie27182/tet-gate
+[shared]: https://github.com/pie27182/tet-hgwire/blob/main/PROTOCOL.md#shared-piece-seed-for-capable-clients
 [rules]: https://github.com/pie27182/tet-pcbang/blob/main/CONTRIBUTING.md

@@ -25,7 +25,7 @@ END = "Room_OrderTypeLetsGameEndTetrisToC"
 OUT = "Room_OrderTypeIWillDieTetris"
 SPEED = "Room_OrderTypeSetSpeedLevelTetris"
 COUNTDOWN = 3
-FASTEST = 240                                   # pieces a minute
+FRAME = 1 / 60                                  # seconds: no key follows faster than the picture
 SWAPS = {"P": 6, "S": 7}                        # of hold in such a room, else 5 (0x591b40)
 USAGE = ("create [items]", "join ROOM", "follow [NICK]", "leave", "team 0/1/2/3",
          "speed PPM", "status", "release", "help")
@@ -55,7 +55,7 @@ class Bot:
         self.controller = None
         self.online_members = set()
         self.tls = tls
-        self.ppm = speed or FASTEST
+        self.ppm = speed or inf
         seed = int(time.time()) if seed is None else seed
         self.bag = Bag(seed)
         self.round_bag = self.bag
@@ -251,8 +251,8 @@ class Bot:
             self.change_team(int(value))
             return f"Team: {value}."
         if command == "speed":
-            if not value.isascii() or not value.isdecimal() or not 10 <= int(value) <= FASTEST:
-                raise Failure(f"Set a speed from 10 to {FASTEST} pieces/min.")
+            if not value.isascii() or not value.isdecimal() or int(value) < 10:
+                raise Failure("Set a speed of 10 pieces/min or more.")
             self.ppm = int(value)
             return f"Speed limit: {self.ppm} pieces/min."
         if command == "status" and not args:
@@ -271,7 +271,8 @@ class Bot:
                     else:
                         following += f" (room {room.room})"
             control = self.controller or ("configured players" if self.controllers else "unclaimed")
-            return (f"Tet4 Bot: {where}, adaptive up to {self.ppm} pieces/min{following}. "
+            limit = f" up to {self.ppm} pieces/min" if self.ppm < inf else ""
+            return (f"Tet4 Bot: {where}, adaptive{limit}{following}. "
                     f"Controller: {control}.")
         return None
 
@@ -870,12 +871,12 @@ class Bot:
         now = time.monotonic()
         return await asyncio.to_thread(
             search.choose, state, [piece.kind, *self.seen()], start=piece, players=len(self.players),
-            seconds=now - self.began, until=now + 20 / pace, **manner(skill))
+            seconds=now - self.began, sees=self.sees, until=now + 20 / pace, **manner(skill))
 
     async def place(self, wire, falling, chain, streak):
         last = at = born = time.monotonic()
         pace, skill = self.adaptive_target(born)
-        pause = min(.075, 4.5 / pace)
+        pause = min(.075, max(FRAME, 4.5 / pace))
         thought, move, keys, expected = None, None, (), None
         may_hold = True
         while self.opponents() and not self.overflow and self.falling is falling:
@@ -912,9 +913,10 @@ class Bot:
                     keys = ("drop",) if piece.kind == TON else ()
             now = time.monotonic()
             action = None
-            if keys and now >= at and (keys[0] != "drop" or now - born >= 60 / pace):
+            due = max(at, born + 60 / pace) if keys[:1] == ("drop",) else at
+            if keys and now >= due:
                 action, keys = keys[0], keys[1:]
-                at = now + (pause / 2 if action == "down" else pause)
+                due = at = now + (pause / 2 if action == "down" else pause)
             other_lines = [count for other, count in self.remote_lines.items() if other in self.players]
             level = min(14, max([self.cleared_lines, *other_lines]) // 10)
             if self.item_round:
@@ -928,5 +930,5 @@ class Bot:
             if falling.step(board, now - last, level, action):
                 return True
             last = now
-            await asyncio.sleep(min(.015, pause / 2))
+            await asyncio.sleep(min(.015, due - now) if keys else .015)
         return False
