@@ -1,26 +1,34 @@
 import asyncio
+import json
 import os
-import sys
+import random
 import time
 import unittest
 from collections import deque
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest import mock
 
 import mino
 
-from bot import items, model
-from bot.adaptive import Adaptation
+from bot import items
+from bot.adaptive import Adaptation, manner, skill_for
 from bot.credentials import (credential_path, load_password, password_for, save_password)
 from bot.player import Bot, OUT, START
-from bot.engine import Bag, Board, Falling, GameRandom, Placement, plan
+from bot.engine import Bag, Board, Falling, GameRandom, Placement
 from bot.protocol import (SHARED_BAG, Failure, confirmed_piece_seed,
                              json_request, send_json)
-from bot.tbp import Engine, reachable
+from bot.search import State, choose, pack, places, Move
 from bot.watched import LAYOUT, field
 
 from .support import ServerTest
+
+
+def drawn(*lines):
+    """A field with these lowest rows."""
+    return Board(Board().rows[:-len(lines)] + tuple(tuple(int(cell == "#") for cell in line)
+                                                    for line in lines))
 
 
 class EngineTest(unittest.TestCase):
@@ -50,16 +58,6 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(board.rows[33][5], 0x13)
         self.assertEqual(items.effect(board, 5).rows[33][5], 0x0B)
         self.assertEqual(items.effect(board, 17).rows, Board().rows)
-
-    def test_external_suggestions_cannot_bypass_tet4_controls(self):
-        board = Board()
-        spawn = Placement(0)
-        move = {"location": {"type": "T", "orientation": "north", "x": 1, "y": 0},
-                "spin": "none"}
-        piece, keys = reachable(board, spawn, 0, [move])
-        self.assertIn((piece, keys), tuple(board.plans(spawn)))
-        move["location"]["x"] = -1
-        self.assertIsNone(reachable(board, spawn, 0, [move]))
 
     def test_follow_refreshes_room_list_and_navigates_to_target(self):
         bot = Bot(["127.0.0.1"], 1, "bot", "Tet4Bot", tls=False)
@@ -93,26 +91,26 @@ class EngineTest(unittest.TestCase):
         bot = Bot(["127.0.0.1"], 1, "bot", "Tet4Bot", tls=False)
         bot.online_members = {"captain", "John1"}
         with self.assertRaises(Failure) as raised:
-            bot.act("follow", ["john"], "whisper", "owner")
+            bot.act("follow", ["john"], "owner")
         self.assertIn("Did you mean John1?", str(raised.exception))
-        reply = bot.act("follow", ["captain"], "whisper", "owner")
+        reply = bot.act("follow", ["captain"], "owner")
         self.assertIn("will join when they enter an eligible room", reply)
-        self.assertIn("waiting for a room", bot.act("status", [], "whisper", "owner"))
+        self.assertIn("waiting for a room", bot.act("status", [], "owner"))
 
         bot.rooms = {7: SimpleNamespace(
             room=7, state=True, options="R000MNN", private=False,
             playing=False, limit=6,
             players=[SimpleNamespace(member="captain")],
         )}
-        reply = bot.act("follow", ["captain"], "whisper", "owner")
+        reply = bot.act("follow", ["captain"], "owner")
         self.assertIn("cannot enter room 7", reply)
         self.assertIn("No Item", reply)
-        self.assertIn("room 7:", bot.act("status", [], "whisper", "owner"))
+        self.assertIn("room 7:", bot.act("status", [], "owner"))
 
         bot.rooms[7].options = "N000MNN"
-        reply = bot.act("follow", ["captain"], "whisper", "owner")
+        reply = bot.act("follow", ["captain"], "owner")
         self.assertIn("will join room 7", reply)
-        self.assertIn("room 7)", bot.act("status", [], "whisper", "owner"))
+        self.assertIn("room 7)", bot.act("status", [], "owner"))
 
     def test_leave_waits_only_for_an_active_round(self):
         class Lobby:
@@ -133,22 +131,21 @@ class EngineTest(unittest.TestCase):
         bot.lobby, bot.game = Lobby(), Game()
         bot.follow = "captain"
         bot.round_active = False
-        assert bot.act("leave", [], "whisper", "owner") == "Leaving for the lobby."
+        assert bot.act("leave", [], "owner") == "Leaving for the lobby."
         assert bot.target == 0 and bot.leaving
         assert bot.game.sent == [("Room_ExitRoomToS", {"member": "Tet4Bot"})]
         bot.leaving = False
         bot.game.sent.clear()
         bot.follow = "captain"
         bot.round_active = True
-        reply = bot.act("leave", [], "whisper", "owner")
+        reply = bot.act("leave", [], "owner")
         assert "after the current round" in reply
         assert bot.target == 0 and not bot.leaving
         assert bot.game.sent == []
 
     def test_defaults_are_strong_adaptive_model_and_auto_start(self):
         bot = Bot(["127.0.0.1"], 1, "bot", "Tet4Bot", tls=False)
-        self.assertEqual((bot.ppm, bot.auto_start), (120, True))
-        self.assertFalse(hasattr(bot, "mode"))
+        self.assertEqual((bot.ppm, bot.auto_start), (240, True))
 
     def test_generated_password_is_private_saved_and_reused(self):
         old = os.environ.pop("TET4_BOT_PASSWORD", None)
@@ -198,19 +195,58 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(order, [second.next() for _ in range(14)])
         self.assertEqual(set(order[:7]), set(range(7)))
         self.assertEqual(set(order[7:]), set(range(7)))
-        for level in ("easy", "normal", "hard"):
-            board = Board()
-            spawn = Placement(order[0])
-            piece, keys = plan(board, spawn, order[1], level)
-            self.assertEqual((piece, keys), plan(board, spawn, order[1], level))
-            live = Falling(order[0])
-            for action in keys[:-1]:
-                self.assertFalse(live.step(board, .033, 0, action))
-            self.assertEqual("drop", keys[-1])
-            self.assertTrue(live.step(board, .033, 0, keys[-1]))
-            self.assertEqual(live.piece, piece)
-            self.assertTrue(board.fits(piece))
-            self.assertFalse(board.fits(Placement(piece.kind, piece.rotation, piece.x, piece.y + 1)))
+        state = State(pack(Board().rows))
+        self.assertEqual(choose(state, order[:5], width=5), choose(state, order[:5], width=5))
+
+    def test_the_search_finds_all_places_a_player_can_reach(self):
+        chance = random.Random(1)
+        for _ in range(60):
+            heights = [chance.randrange(chance.choice((2, 6, 18))) for _ in range(10)]
+            board = Board(Board().rows[:20] + tuple(
+                tuple(int(20 - y <= heights[x] and chance.random() < .8) for x in range(10))
+                for y in range(20))).cleared()[0]
+            kind = chance.choice((0, 0, 1, 2, 3, 4, 5, 6))
+            start = Placement(kind)
+            by_keys, found = {}, {}
+            for piece, _, spin in board.scored_paths(start, spins=True):
+                cells = frozenset((piece.x + x, piece.y + y) for x, y in piece.cells)
+                by_keys[cells] = max(spin, by_keys.get(cells, 0))
+            for way in (None, (0, 1 << 21 * 16 + 6)):
+                for turn, place, spin in places(pack(board.rows), kind, way):
+                    cells = frozenset(Move(False, kind, turn, place, spin).cells())
+                    found[cells] = max(spin, found.get(cells, 0))
+                self.assertEqual(found, by_keys)
+
+    def play(self, board, queue, **options):
+        """The field after the first move, steered by keys; its rows and spin."""
+        move = choose(State(pack(board.rows)), queue, **options)
+        falling = Falling(move.kind)
+        *keys, last = board.keys(falling, move.cells(), move.spin)
+        for key in keys:
+            self.assertFalse(falling.step(board, .033, 0, key))
+        self.assertTrue(falling.step(board, .033, 0, last))
+        self.assertEqual({(falling.piece.x + x, falling.piece.y + y) for x, y in falling.piece.cells},
+                         move.cells())
+        self.assertEqual(board.spin(falling.piece, falling.turn), move.spin)
+        return *board.lock(falling.piece), move.spin
+
+    def test_it_makes_a_spin_double(self):
+        _, lines, spin = self.play(drawn(".....#....", "###...####", "####.#####"), [0])
+        self.assertEqual((lines, spin), (2, 2))
+
+    def test_it_makes_a_spin_triple(self):
+        _, lines, spin = self.play(drawn("..#.......", "...#######", "##.#######", "#..#######",
+                                         "##.#######"), [0])
+        self.assertEqual((lines, spin), (3, 2))
+
+    def test_it_makes_four_rows_and_an_empty_field(self):
+        after, lines, _ = self.play(drawn(*["####.#####"] * 4), [2])
+        self.assertEqual((lines, after.rows), (4, Board().rows))
+
+    def test_hold_only_as_often_as_allowed(self):
+        state = State(pack(drawn(*["####.#####"] * 4).rows), held=2, swaps=1)
+        self.assertTrue(choose(state, [1, 5, 6], depth=1).hold)
+        self.assertFalse(choose(state._replace(swaps=0), [1, 5, 6], depth=1).hold)
 
     def test_the_field_for_those_who_watch(self):
         board = Board().rise((3,))
@@ -220,64 +256,55 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(cells, bytes(190) + bytes([15] * 3 + [0] + [15] * 6))
         self.assertEqual((sum(map(bool, piece)), following[:16].count(5), hold), (4, 4, bytes(16)))
 
-    def test_four_lines_are_cleared(self):
-        rows = Board().rows[:-4] + ((1,) * 4 + (0,) + (1,) * 5,) * 4
-        board = Board(rows)
-        piece, _ = plan(board, Placement(2), 1, "normal")
-        after, lines = board.lock(piece)
-        self.assertEqual(lines, 4)
-        self.assertEqual(after.rows, Board().rows)
-
-    def test_model_scores_and_reachable_moves(self):
-        # Reference output from sample.keras's float32 tensors.
-        for features, expected in (((0, 0, 0, 0), 63.022305), ((1, 0, 4, 16), 67.89586),
-                                   ((0, 7, 9, 36), 14.680106), ((4, 0, 0, 0), 59.74088)):
-            self.assertAlmostEqual(model.score(features), expected, delta=.0001)
-        board = Board().rise((3, 5))
-        spawn = Placement(0)
-        move = model.plan(board, spawn)
-        self.assertIn(move, tuple(board.plans(spawn)))
-        self.assertEqual(move, model.plan(board, spawn))
-
-    def test_strong_policy_executes_a_tet4_spin_double(self):
-        lower = ("0000010000", "1110001111", "1111011111")
-        board = Board(Board().rows[:-3] + tuple(tuple(map(int, row)) for row in lower))
-        falling = Falling(0)
-        piece, keys = model.plan(board, falling.piece, upcoming=2, players=2)
-        for action in keys[:-1]:
-            self.assertFalse(falling.step(board, .033, 0, action))
-        self.assertTrue(falling.step(board, .033, 0, keys[-1]))
-        self.assertEqual(falling.piece, piece)
-        spin = board.spin(piece, falling.turn)
-        _, lines = board.lock(piece)
-        self.assertEqual((spin, lines), (2, 2))
-        self.assertEqual(mino.kind(lines, spin, False), 6)
-        self.assertEqual(mino.sent(mino.kind(lines, spin, True), 2, 0), 5)
-
-    def test_model_learns_by_opponent_and_uses_live_pressure(self):
+    def test_it_plays_as_well_as_the_other(self):
         adaptive = Adaptation()
         adaptive.begin({1: "quiet", 2: "fast"}, start=0)
-        adaptive.samples[1].placed.extend([2, 6, 10, 14, 18])
-        adaptive.samples[2].placed.extend(range(20))
-        pace, power = adaptive.target({2}, now=20, limit=120)
+        adaptive.samples[1].placed.extend(range(0, 20, 4))
+        adaptive.samples[2].placed.extend(at / 2 for at in range(40))
+        pace, skill = adaptive.target({2}, now=20, limit=240)
         adaptive.samples[2].garbage.extend([(7, 4), (13, 5), (19, 4)])
-        self.assertGreater(adaptive.target({2}, now=20, limit=120)[1], power)
-        self.assertGreater(pace, adaptive.target({1}, now=20, limit=120)[0])
+        self.assertGreater(adaptive.target({2}, now=20, limit=240)[1], skill)
+        slow, weak = adaptive.target({1}, now=20, limit=240)
+        self.assertGreater(pace, slow)
         self.assertEqual(adaptive.target({2}, now=20, limit=42)[0], 42)
-        self.assertEqual(adaptive.target({1}, now=40, limit=120)[0], 10)
+        # Who is about to lose is pressed less, and the bot tries harder if it is itself.
+        self.assertLess(adaptive.target({2}, now=20, limit=240, lead=.5)[1],
+                        adaptive.target({2}, now=20, limit=240, lead=-.5)[1])
 
+    def test_speed_has_to_do_what_skill_cannot(self):
+        adaptive = Adaptation()
+        adaptive.begin({1: "strong"}, start=0)
+        adaptive.samples[1].placed.extend(at / 2 for at in range(40))
+        adaptive.samples[1].garbage.extend((at, 6) for at in range(20))
+        pace, skill = adaptive.target({1}, now=20, limit=240)
+        self.assertEqual(skill, 1)
+        self.assertGreater(pace, 120)
+        self.assertEqual(adaptive.target({1}, now=20, limit=150), (150, 1))
+
+    def test_it_learns_from_round_to_round(self):
         def result(name, rank, void=False):
             return SimpleNamespace(member=name, rank=rank, left=False, void=void)
 
-        adaptive.finish([result("fast", 1), result("bot", 2), result("quiet", 3)], "bot", 20)
-        self.assertGreater(adaptive.memory["fast"].correction, 0)
-        self.assertLess(adaptive.memory["quiet"].correction, 0)
-        adaptive.begin({0: "quiet", 1: "fast", 2: "new"}, start=100)
-        fresh = adaptive.target({2}, now=100, limit=120)
-        self.assertGreater(adaptive.target({1}, now=100, limit=120)[1], fresh[1])
-        self.assertLess(adaptive.target({0}, now=100, limit=120)[0], fresh[0])
+        adaptive = Adaptation()
+        for _ in range(2):
+            adaptive.begin({1: "quiet", 2: "fast"}, start=0)
+            adaptive.samples[1].placed.extend(range(0, 20, 4))
+            adaptive.samples[2].placed.extend(range(20))
+            adaptive.finish([result("fast", 1), result("bot", 2), result("quiet", 3)], "bot", 20)
+        fast, quiet = adaptive.memory["fast"], adaptive.memory["quiet"]
+        self.assertGreater(fast.effort, 0)
+        self.assertLess(quiet.effort, 0)
+        self.assertGreater(fast.pace, quiet.pace)
+        adaptive.begin({0: "quiet", 1: "fast"}, start=100)
+        self.assertGreater(adaptive.target({1}, 100, 240), adaptive.target({0}, 100, 240))
         adaptive.finish([result("fast", 2), result("bot", 1, void=True)], "bot", 110)
-        self.assertEqual(adaptive.memory["fast"].rounds, 1)
+        self.assertEqual(adaptive.memory["fast"].rounds, 2)
+
+    def test_more_skill_thinks_more_and_slips_less(self):
+        less, more = manner(skill_for(.1)), manner(skill_for(.3))
+        self.assertLess(less["width"] * less["depth"], more["width"] * more["depth"])
+        self.assertGreater(less["slips"], more["slips"])
+        self.assertEqual(manner(1)["slips"], 0)
 
     def test_gravity_and_lock_use_time(self):
         board = Board()
@@ -304,65 +331,11 @@ class BotTest(ServerTest):
             while not predicate():
                 await asyncio.sleep(.035)
 
-    async def test_external_engine_over_tbp_stdio(self):
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "engine"
-            path.write_text(f"#!{sys.executable}\n" + """
-import json
-import sys
-
-def send(**message):
-    print(json.dumps(message), flush=True)
-
-send(type="info", name="fixture")
-for line in sys.stdin:
-    event = json.loads(line)
-    if event["type"] == "rules":
-        send(type="ready")
-    elif event["type"] == "start":
-        assert event["queue"] == ["T", "O"] and len(event["board"]) == 40
-    elif event["type"] == "suggest":
-        send(type="suggestion", moves=[{"location": {"type": "T", "orientation": "north",
-                                                    "x": 1, "y": 0}, "spin": "none"}])
-""")
-            path.chmod(0o700)
-            engine = Engine(str(path))
-            self.addAsyncCleanup(engine.close)
-            board = Board()
-            spawn = Placement(0)
-            answer = await engine.suggest(board, spawn, 1, 0, 0, False)
-            self.assertIn(answer, tuple(board.plans(spawn)))
-
-    async def test_engine_can_hold_the_current_piece_for_the_next_piece(self):
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "engine"
-            path.write_text(f"#!{sys.executable}\n" + """
-import json
-import sys
-
-def send(**message):
-    print(json.dumps(message), flush=True)
-
-send(type="info", name="fixture")
-for line in sys.stdin:
-    event = json.loads(line)
-    if event["type"] == "rules":
-        send(type="ready")
-    elif event["type"] == "start":
-        assert event["queue"] == ["T", "I", "O"] and event["hold"] is None
-    elif event["type"] == "suggest":
-        send(type="suggestion", moves=[{"location": {"type": "I", "orientation": "north",
-                                                    "x": 6, "y": 0}, "spin": "none"}])
-""")
-            path.chmod(0o700)
-            engine = Engine(str(path))
-            self.addAsyncCleanup(engine.close)
-            advice = await engine.advise(Board(), 0, [2, 1], None, 0, 0, False)
-            self.assertIsNotNone(advice)
-            use_hold, piece, keys = advice
-            self.assertTrue(use_hold)
-            self.assertEqual(piece.kind, 2)
-            self.assertEqual(keys[-1], "drop")
+    @staticmethod
+    def pieces(bot):
+        """The first that it got; one may be on hold by now."""
+        first = [] if bot.held is None else [bot.held]
+        return [*first, bot.falling.piece.kind, bot.upcoming, *bot.preview][:11]
 
     async def test_real_server_chat_follow_and_game(self):
         controller = await self.player("captain")
@@ -373,21 +346,19 @@ for line in sys.stdin:
         running = asyncio.create_task(bot.run("test-pass-2", register=True))
         self.addAsyncCleanup(self.stop, running)
         await self.eventually(lambda: room in bot.rooms and bot.whisper)
-        stranger.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message="!bot leave")))
+        tell = await self.whispering("captain")
+        (await self.whispering("stranger"))("leave")
         await asyncio.sleep(.15)
         self.assertIsNone(bot.target)
-        # Lobby, room and whisper are each handled on their own authenticated connection.
-        controller.lobby.say("Chatting_HanChatStringToS",
-                             chat=dict(text=dict(message="!bot follow captain")))
+        for line in "!bot leave", "leave":                  # the chat is not for it
+            controller.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message=line)))
+        tell("follow")                                      # whoever says so
         await self.eventually(lambda: bot.room_id == room and bot.seat is not None)
         await asyncio.sleep(.55)
-        controller.room.say("Chatting_ChatStringToS", k41e="!bot speed 80")
+        tell("speed 80")
         await self.eventually(lambda: bot.ppm == 80)
         await asyncio.sleep(.55)
-        _, wire, _ = await json_request(self.host, False, op="friends", name="captain",
-                                             ticket=(await self.ticket("captain")))
-        self.addCleanup(wire.close)
-        send_json(wire, op="whisper", name="Tet4Bot", text="!bot speed 120")
+        tell("speed 120")
         await self.eventually(lambda: bot.ppm == 120)
         await stranger.join_room(room)
         controller.room.say("Room_OrderTypeLetsGameStartTetris",
@@ -406,7 +377,7 @@ for line in sys.stdin:
         done = await controller.room.hear(OUT)
         self.assertEqual(done.seat, 1)
         await self.eventually(lambda: not bot.round_active)
-        send_json(wire, op="whisper", name="Tet4Bot", text="!bot leave")
+        tell("leave")
         await self.eventually(lambda: bot.room_id is None)
         self.assertFalse(running.done())
 
@@ -424,7 +395,7 @@ for line in sys.stdin:
         running = asyncio.create_task(bot.run("test-pass-2", register=True))
         self.addAsyncCleanup(self.stop, running)
         await self.eventually(lambda: 1 in bot.rooms and bot.whisper)
-        captain.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message="!bot join 1")))
+        (await self.whispering("captain"))("join 1")
         await self.eventually(lambda: bot.seat == 2)
         captain.room.say("Room_OrderTypeTeamSetAutoTetris", seat=2, team=1)
         team = await captain.room.hear("Room_OrderTypeChangeTeamTetris")
@@ -445,6 +416,34 @@ for line in sys.stdin:
         self.assertEqual(sum(map(any, bot.board.rows)), 2)
 
 
+    async def test_it_stays_in_its_room_for_whoever_comes(self):
+        captain, guest = await self.player("captain"), await self.player("guest")
+        room = await captain.create_room(options="N000MNN", limit=3)
+        bot = Bot([self.host], None, "botaccount", "Tet4Bot", ["captain"], tls=False)
+        running = asyncio.create_task(bot.run("test-pass-2", register=True))
+        self.addAsyncCleanup(self.stop, running)
+        await self.eventually(lambda: room in bot.rooms and bot.whisper)
+        (await self.whispering("captain"))(f"join {room}")
+        await self.eventually(lambda: bot.seat == 1)
+        captain.room.say("Room_ExitRoomToS", member="captain")
+        await captain.room.hear("Room_DeleteMemberToC")
+        captain.lobby.close()
+        await self.eventually(lambda: "captain" not in bot.online_members)
+        self.assertEqual((bot.room_id, bot.room_host, len(bot.members)), (room, "Tet4Bot", 1))
+        for command in "leave", "follow", "release":
+            (await self.whispering("guest"))(command)
+        await guest.join_room(room)
+        with mock.patch("bot.player.ROUND_PAUSE", 2):       # time to leave before the next round
+            await guest.room.hear(START)
+            await guest.die(seat=0)
+            await guest.room.hear("Room_OrderTypeLetsGameEndTetrisToC")
+            over = time.monotonic()
+            await guest.room.hear(START)
+            self.assertGreater(time.monotonic() - over, 1.8)
+        guest.room.say("Room_ExitRoomToS", member="guest")
+        await self.eventually(lambda: len(bot.members) == 1 and not bot.round_active)
+        self.assertEqual((bot.room_id, bot.target, bot.follow), (room, None, None))
+
     async def test_follow_moves_with_target_between_rooms(self):
         controller = await self.player("captain")
         bot = Bot([self.host], 1, "botaccount", "Tet4Bot", ["captain"], tls=False)
@@ -452,8 +451,7 @@ for line in sys.stdin:
         self.addAsyncCleanup(self.stop, running)
         await self.eventually(lambda: bot.whisper)
         room = await controller.create_room(options="N000MNN", limit=3)
-        controller.lobby.say("Chatting_HanChatStringToS",
-                             chat=dict(text=dict(message="!bot follow captain")))
+        (await self.whispering("captain"))("follow captain")
         await self.eventually(lambda: bot.room_id == room and bot.seat is not None)
         controller.room.say("Room_ExitRoomToS", member="captain")
         await controller.room.hear("Room_DeleteMemberToC")
@@ -470,13 +468,11 @@ for line in sys.stdin:
         running = asyncio.create_task(bot.run("test-pass-2", register=True))
         self.addAsyncCleanup(self.stop, running)
         await self.eventually(lambda: room in bot.rooms and bot.whisper)
-        controller.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message="!bot status")))
-        line = None
-        while not line or line.member != "Tet4Bot":
-            line = (await controller.lobby.hear("Chatting_HanChatStringToC")).chat
-        self.assertIn("adaptive", line.text.message)
+        tell = await self.whispering("captain")
+        tell("status")
+        self.assertIn("adaptive", await tell.answer())
         await asyncio.sleep(.55)
-        controller.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message=f"!bot join {room}")))
+        tell(f"join {room}")
         await self.eventually(lambda: bot.room_id == room and bot.seat == 1)
         async def start():
             controller.room.say("Room_OrderTypeLetsGameStartTetris",
@@ -485,7 +481,7 @@ for line in sys.stdin:
             await self.eventually(lambda: bot.round_active)
 
         await start()
-        first_pace, power = bot.adaptive_target(time.monotonic())
+        _, skill = bot.adaptive_target(time.monotonic())
         board = Board()
         piece = board.landing(Placement(1))
         controller.room.say("Room_OrderTypePolyMinoPutTetris", seat=0, **piece.wire())
@@ -493,11 +489,7 @@ for line in sys.stdin:
         async with asyncio.timeout(7):
             while (answer := await controller.room.hear("Room_OrderTypePolyMinoPutTetris")).seat != 1:
                 pass
-        bag = Bag(0)
-        expected, _ = model.plan(board, Placement(bag.next()), power=power, upcoming=bag.next(),
-                                 players=2)
-        for field, value in expected.wire().items():
-            self.assertEqual(getattr(answer, field), value)
+        self.assertEqual(sum(map(bool, answer._2)), 4)
         after, _ = board.lock(piece)
         second = after.landing(Placement(2))
         controller.room.say("Room_OrderTypePolyMinoPutTetris", seat=0, **second.wire())
@@ -508,9 +500,9 @@ for line in sys.stdin:
         expected = Bag(bot.random.state)
         await start()
         await self.eventually(lambda: len(bot.preview) == 9)
-        self.assertEqual([bot.falling.piece.kind, bot.upcoming, *bot.preview],
+        self.assertEqual(self.pieces(bot),
                          [expected.next() for _ in range(11)])
-        self.assertLess(bot.adaptive_target(time.monotonic())[0], first_pace)
+        self.assertLess(bot.adaptive_target(time.monotonic())[1], skill)
 
     async def test_bot_can_host_a_round_with_a_confirmed_shared_bag(self):
         controller = await self.player("captain")
@@ -519,7 +511,7 @@ for line in sys.stdin:
         running = asyncio.create_task(bot.run("test-pass-2", register=True))
         self.addAsyncCleanup(self.stop, running)
         await self.eventually(lambda: bot.whisper)
-        controller.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message="!bot create")))
+        (await self.whispering("captain"))("create")
         await self.eventually(lambda: bot.room_id is not None and bot.seat == 0)
         await controller.join_room(bot.room_id)
         reply = await controller.room.hear(START)
@@ -529,7 +521,7 @@ for line in sys.stdin:
         self.assertIsNotNone(seed)
         await self.eventually(lambda: len(bot.preview) == 9)
         expected = Bag(seed)
-        self.assertEqual([bot.falling.piece.kind, bot.upcoming, *bot.preview],
+        self.assertEqual(self.pieces(bot),
                          [expected.next() for _ in range(11)])
 
     async def test_host_auto_starts_when_any_second_player_is_ready(self):
@@ -539,12 +531,11 @@ for line in sys.stdin:
         running = asyncio.create_task(bot.run("test-pass-2", register=True))
         self.addAsyncCleanup(self.stop, running)
         await self.eventually(lambda: bot.whisper)
-        controller.lobby.say("Chatting_HanChatStringToS",
-                             chat=dict(text=dict(message="!bot create")))
+        tell = await self.whispering("captain")
+        tell("create")
         await self.eventually(lambda: bot.room_id is not None and bot.seat == 0)
-        async with asyncio.timeout(3):
-            while (await controller.lobby.hear("Chatting_HanChatStringToC")).chat.text.message != f"I joined room {bot.room_id}.":
-                pass
+        while await tell.answer() != f"I joined room {bot.room_id}.":
+            pass
         await guest.join_room(bot.room_id)
         started = await guest.room.hear(START)
         self.assertEqual(started.players[:2], ["Tet4Bot", "guest"])
@@ -568,39 +559,53 @@ for line in sys.stdin:
         self.addAsyncCleanup(self.stop, running)
         await self.eventually(lambda: "bobby" in bot.online_members)
 
-        async def send(player, message, reply_start):
-            player.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message=message)))
-            async with asyncio.timeout(3):
-                while True:
-                    line = (await player.lobby.hear("Chatting_HanChatStringToC")).chat
-                    if line.member == "Tet4Bot" and line.text.message.startswith(reply_start):
-                        return
+        tells = {player: await self.whispering(player.account) for player in (alice, bob)}
 
-        await send(alice, "!bot status", "Tet4 Bot:")
+        async def send(player, message, reply_start):
+            tells[player](message)
+            while not (await tells[player].answer()).startswith(reply_start):
+                pass
+
+        await send(alice, "status", "Tet4 Bot:")
         self.assertIsNone(bot.controller)
         await asyncio.sleep(.55)
-        await send(alice, "!bot speed absurd", "Set a speed")
+        await send(alice, "speed absurd", "Set a speed")
         self.assertIsNone(bot.controller)
-        await send(bob, "!bot speed 80", "bobby now controls")
-        await send(alice, "!bot speed 30", "bobby currently controls")
+        await send(bob, "speed 80", "bobby now controls")
+        await send(alice, "speed 30", "bobby currently controls")
         self.assertEqual((bot.controller, bot.ppm), ("bobby", 80))
         await asyncio.sleep(.55)
-        await send(bob, "!bot release", "Control released")
+        await send(bob, "release", "Control released")
         self.assertIsNone(bot.controller)
-        await send(alice, "!bot create", "alice now controls")
+        await send(alice, "create", "alice now controls")
         await self.eventually(lambda: bot.room_id and bot.seat == 0)
         alice.lobby.close()
         await self.eventually(lambda: bot.controller is None)
         self.assertIsNotNone(bot.room_id)
         await asyncio.sleep(.55)
-        await send(bob, "!bot speed 70", "bobby now controls")
+        await send(bob, "speed 70", "bobby now controls")
         self.assertEqual((bot.controller, bot.ppm), ("bobby", 70))
 
-    async def ticket(self, account):
+    async def whispering(self, account):
+        """Says something to the bot, as /w does in the original and in the browser."""
         _, writer, reply = await json_request(self.host, False, op="login", name=account,
-                                               password="test-pass-1")
+                                              password="test-pass-1")
         writer.close()
-        return reply["ticket"]
+        reader, writer, _ = await json_request(self.host, False, op="friends", name=account,
+                                               ticket=reply["ticket"])
+        self.addCleanup(writer.close)
+
+        def tell(text):
+            send_json(writer, op="whisper", name="Tet4Bot", text=text)
+
+        async def answer():
+            async with asyncio.timeout(5):
+                while (event := json.loads(await reader.readline())).get("event") != "whisper":
+                    pass
+            return event["text"]
+
+        tell.answer = answer
+        return tell
 
     @staticmethod
     async def stop(task):

@@ -1,4 +1,4 @@
-"""A deterministic placement search on a ten-column board."""
+"""The field of a round, and a piece that is steered through it with a player's keys."""
 
 from collections import deque
 from dataclasses import dataclass
@@ -62,6 +62,18 @@ class Board:
             field[piece.y + y + HIDDEN][piece.x + x] = cell
         return Board(tuple(map(tuple, field)))
 
+    def with_cells(self, left, top, box):
+        """With a piece as a message has it: sixteen cells in rows of four."""
+        field = [list(row) for row in self.rows]
+        for at, cell in enumerate(box):
+            x, y = left + at % 4, top + at // 4 + HIDDEN
+            if cell and 0 <= x < WIDTH and 0 <= y < len(field):
+                field[y][x] = cell
+        return Board(tuple(map(tuple, field)))
+
+    def height(self):
+        return len(self.rows) - next((y for y, row in enumerate(self.rows) if any(row)), len(self.rows))
+
     def cleared(self):
         filled = sum(all(row) for row in self.rows)
         rows = (EMPTY,) * filled + tuple(row for row in self.rows if not all(row))
@@ -105,10 +117,6 @@ class Board:
             piece = below
         return piece
 
-    def plans(self, start):
-        for piece, keys, _ in self.scored_paths(start):
-            yield piece, keys
-
     def scored_paths(self, start, spins=False, last_turn=0):
         if not self.fits(start):
             return
@@ -143,42 +151,26 @@ class Board:
         for (piece, spin), keys in stops.items():
             yield piece, keys, spin
 
-    def shape_stats(self):
-        heights, holes = [], 0
-        for col in zip(*self.rows):
-            start = next((i for i, cell in enumerate(col) if cell), len(col))
-            heights.append(len(col) - start)
-            holes += col[start:].count(0)
-        roughness = sum(abs(a - b) for a, b in zip(heights, heights[1:]))
-        return holes, roughness, sum(heights), max(heights)
 
-    def value(self, lines, easy=False):
-        holes, roughness, total, peak = self.shape_stats()
-        return 42 * lines - (9 if easy else 27) * holes - 3 * total - 5 * peak - roughness
+    def keys(self, falling, cells, spin, before=()):
+        """The keys that bring the piece there: those from before, if they still do."""
+        def there(piece):
+            return {(piece.x + x, piece.y + y) for x, y in piece.cells} == cells
 
-
-def ranked(board, start, easy=False):
-    candidates = []
-    for piece, keys in board.plans(start):
-        after, lines = board.lock(piece)
-        candidates.append((after.value(lines, easy), piece, keys, after))
-    candidates.sort(key=lambda item: (-item[0], len(item[2]), -item[1].y, item[1].x, item[1].rotation))
-    return candidates
-
-
-def plan(board, start, upcoming, level):
-    options = ranked(board, start, easy=level == "easy")
-    if not options:
-        return None
-    if level != "hard":
-        return options[0][1:3]
-
-    # Look one piece farther on only the strongest eight current choices.
-    def future(candidate):
-        value, _, _, after = candidate
-        next_options = ranked(after, Placement(upcoming))
-        return value + (next_options[0][0] if next_options else -10000)
-    return max(options[:8], key=future)[1:3]
+        piece, turn = falling.piece, falling.turn
+        for key in before[:-1]:
+            if key in ("cw", "ccw"):
+                moved, kick = self.rotate(piece, key)
+            else:
+                moved, kick = self.control(piece, key), 0
+            if moved:
+                piece, turn = moved, kick
+        down = self.landing(piece)
+        if before and there(down) and self.spin(down, turn if down == piece else 0) == spin:
+            return before
+        ways = [(got == spin, -len(keys), keys) for piece, keys, got in
+                self.scored_paths(falling.piece, spins=True, last_turn=falling.turn) if there(piece)]
+        return max(ways)[2] if ways else ()
 
 
 class Falling:

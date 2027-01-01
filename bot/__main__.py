@@ -6,9 +6,8 @@ import ipaddress
 import logging
 
 from .credentials import credential_path, password_for, save_password
-from .player import Bot
+from .player import FASTEST, Bot
 from .protocol import Failure
-from .tbp import find_engine
 
 
 def main():
@@ -16,14 +15,13 @@ def main():
     parser.add_argument("--host", nargs="+", default=["127.0.0.1"],
                         help="servers with the same accounts: the first that is there is taken")
     parser.add_argument("--channel", type=int, choices=range(1, 1000), metavar="N",
-                        help="default: the first that is there")
+                        help="default: that of the server, or the first")
     parser.add_argument("--account", required=True)
     parser.add_argument("--nick", default="Tet4Bot", help="nickname when setting up a new account")
     parser.add_argument("--controller", action="append", default=[], metavar="NICK",
                         help="restrict chat control to this nickname (repeatable)")
-    parser.add_argument("--engine", metavar="PATH",
-                        help="Cold Clear TBP executable (default: auto-detect cc-tbp)")
-    parser.add_argument("--speed", type=int, choices=range(10, 121), default=120, metavar="PPM")
+    parser.add_argument("--speed", type=int, choices=range(10, FASTEST + 1), default=FASTEST,
+                        metavar="PPM", help="most pieces a minute")
     parser.add_argument("--seed", type=int, help="override the local game seed for a replay")
     parser.add_argument("--register", action="store_true",
                         help="create the account (automatic when no password is saved)")
@@ -48,7 +46,7 @@ def main():
     log = logging.getLogger("bot")
     bot = Bot(args.host, args.channel, args.account, args.nick, args.controller,
               tls=False if args.local_plaintext else True, seed=args.seed,
-              speed=args.speed, engine=find_engine(args.engine))
+              speed=args.speed)
     try:
         asyncio.run(bot.run(password, register=register,
                             remember=remember if should_save else None))

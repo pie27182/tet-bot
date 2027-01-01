@@ -101,16 +101,17 @@ async def log_in(hosts, tls, **request):
 
 
 async def directory(host, number=None):
-    """The channel with this number, or the first."""
+    """The channel with this number; without one that of this server, or the first."""
     reader, writer = await require(asyncio.open_connection(host, 15000))
     try:
         writer.write(hgwire.frame(pack("CDS_ReqSelect", transaction=1, table="Channel")))
         reply, = hgwire.unframe(await require(read(reader)))
         if reply.name != "CDS_AnsSelect" or reply.fields.error:
             raise Failure("The directory did not return a channel list.")
-        for game, arena, channel, address, port, *_ in reply.fields.rows:
-            if game == "TET4" and (number is None or channel.endswith(f"{number:03}")):
-                return arena, channel, address or host, int(port)
+        rows = [row for row in reply.fields.rows if row[0] == "TET4"
+                and (number is None or row[2].endswith(f"{number:03}"))]
+        for _, arena, channel, address, port, *_ in sorted(rows, key=lambda row: row[3] != host):
+            return arena, channel, address or host, int(port)
         raise Failure(f"Channel {number} was not advertised.")
     finally:
         writer.close()
