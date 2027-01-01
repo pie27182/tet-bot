@@ -449,7 +449,7 @@ class Bot:
 
     async def show_field(self):
         """The launchers of those who sit a game out show every field, or none (PROTOCOL.md of
-        tet4-server, section 12)."""
+        tet-hgwire, section 12)."""
         told = None
         while True:
             await asyncio.sleep(FIELD_PAUSE)
