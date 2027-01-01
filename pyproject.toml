@@ -1,0 +1,24 @@
+[build-system]
+requires = ["flit_core >= 3.4"]
+build-backend = "flit_core.buildapi"
+
+[project]
+name = "tet-bot"
+version = "1"
+description = "A player for Hangame Tetris that is a program, and says so"
+readme = "README.md"
+license = {file = "LICENSE"}
+requires-python = ">= 3.11"
+dependencies = [
+    "tet-hgwire @ git+https://github.com/pie27182/tet-hgwire",
+    "tet-mino @ git+https://github.com/pie27182/tet-mino",
+]
+
+[project.optional-dependencies]
+test = ["tet-gate @ git+https://github.com/pie27182/tet-gate"]
+
+[project.scripts]
+tet-bot = "bot.__main__:main"
+
+[tool.flit.module]
+name = "bot"
