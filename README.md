@@ -3,7 +3,7 @@
 로봇: a player for Hangame Tetris that is a program, and says so by its nickname. It comes in through the same door as
 everybody, with an account, and plays by the messages of the original client.
 
-**Here:** how it chooses a move, plays it and follows the chat. **Not here:** the pieces and what a clear sends ([tet-mino]),
+**Here:** how it chooses a move, plays it and does what it is told. **Not here:** the pieces and what a clear sends ([tet-mino]),
 messages ([tet-hgwire]). It knows nothing that other players do not see.
 
 ## Run
@@ -14,9 +14,7 @@ messages ([tet-hgwire]). It knows nothing that other players do not see.
 `--host` takes servers that have the same accounts, and the first that is there is used. The bot ends when a connection
 is lost, so let whatever starts it start it again, such as systemd with `Restart=always`. `--help` has the rest.
 
-With `--room` it opens a room by itself and starts when somebody comes in, opens another if it loses that one, and takes
-orders only from those whom `--controller` names; `--room items` is one with items. That is how a server keeps bots:
-[`./pcbang bot`](https://github.com/pie27182/tet-pcbang#bots).
+A server of [tet-pcbang](https://github.com/pie27182/tet-pcbang#bots) has `./pcbang bot` for it, and a service.
 
 It makes its account and a password by itself, and keeps that in `~/.config/tet4-bot/credentials/`. For an account that
 exists, give the password once in `TET4_BOT_PASSWORD`. A test server on the same computer without TLS needs
@@ -24,19 +22,21 @@ exists, give the password once in `TET4_BOT_PASSWORD`. A test server on the same
 
 ## Talk to it
 
-Whisper a command to it, or write `!bot create` into the chat. The first who does so controls it, or only those whom
-`--controller NICKNAME` names.
+Whisper to it in the chat, in the original or in the browser: `/w Tet4Bot create`. Only those whom `--controller NICKNAME`
+names can do so. If nobody is named it is the first who does, until that player is gone.
 
 | | |
 |---|---|
 | `create`, `create items` | opens a room, starts each round by itself |
-| `join 12`, `follow Alice` | goes to that room, or wherever Alice is |
+| `join 12` | goes to that room |
+| `follow Alice`, `follow` | goes wherever Alice is, or you |
 | `leave` | back to the lobby |
 | `team 1` | 0 to 3, while waiting; 0 is none |
 | `speed 80` | at most so many pieces a minute, 10 to 240 |
 | `status`, `release`, `help` | |
 
-What changes the room waits for the end of the round. It plays No Item and Item without a map, with up to six players and
+In a room it stays when all others have gone, and starts again as soon as somebody comes in. What changes the room waits
+for the end of the round. It plays No Item and Item without a map, with up to six players and
 in teams. Race, Survival, Painting, maps and rooms with a password are still missing.
 
 ## How it plays

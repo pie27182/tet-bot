@@ -27,7 +27,7 @@ SPEED = "Room_OrderTypeSetSpeedLevelTetris"
 COUNTDOWN = 3
 FASTEST = 240                                   # pieces a minute
 SWAPS = {"P": 6, "S": 7}                        # of hold in such a room, else 5 (0x591b40)
-USAGE = ("create [items]", "join ROOM", "follow NICK", "leave", "team 0/1/2/3",
+USAGE = ("create [items]", "join ROOM", "follow [NICK]", "leave", "team 0/1/2/3",
          "speed PPM", "status", "release", "help")
 COMMANDS = frozenset(entry.split()[0] for entry in USAGE)
 HELP = "Commands: " + " | ".join(USAGE)
@@ -48,13 +48,11 @@ def supported(options):
 
 class Bot:
     def __init__(self, hosts, channel, account, nick, controllers=(), tls=True, seed=None,
-                 speed=None, room=None):
+                 speed=None):
         self.hosts, self.channel, self.account, self.nickname = hosts, channel, account, nick
         self.controllers = set(controllers)
         self.controller = None
-        self.home = room                        # "no-items" or "items": opens such a room by itself
         self.online_members = set()
-        self.public_reply_at = 0
         self.tls = tls
         self.ppm = speed or FASTEST
         seed = int(time.time()) if seed is None else seed
@@ -144,61 +142,48 @@ class Bot:
                     wire.close()
             await asyncio.gather(*all_tasks, return_exceptions=True)
 
-    def reply(self, source, who, message):
+    def reply(self, who, message):
         log.info("%s: %s", who, message)
-        if source == "whisper":
-            send_json(self.whisper, op="whisper", name=who, text=message)
-        elif source == "room" and self.game:
-            self.game.say("Chatting_ChatStringToS", role="v4e", k41e=message)
-        else:
-            self.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message=message)))
+        send_json(self.whisper, op="whisper", name=who, text=message)
 
-    def command(self, source, who, text):
-        text = text.split()
-        if not text or not who or who == self.nickname:
-            return
-        first = text[0].lower()
-        if first in ("!bot", f"!{self.nickname.lower()}"):
-            text = text[1:] or ["help"]
-        elif source != "whisper" or first not in COMMANDS:
-            return
-        command, *args = text
+    def command(self, who, text):
+        """What a player whispers: /w NICKNAME COMMAND."""
+        command, *args = text.split() or [""]
         command = command.lower()
-        now = time.monotonic()
-        if self.controllers or self.home:
-            if who not in self.controllers and not (self.home and command in ("help", "status")):
+        if command not in COMMANDS or who == self.nickname:
+            return
+        if self.controllers:
+            if who not in self.controllers:
                 return
         elif who != self.controller:
-            if source == "whisper" and who not in self.online_members:
+            if who not in self.online_members:
                 return
-            if (self.controller and command not in ("help", "status")) or command == "release":
-                if self.controller and now >= self.public_reply_at:
-                    self.public_reply_at = now + 2
-                    self.reply(source, who, f"{self.controller} currently controls this bot.")
+            if self.controller and command not in ("help", "status") or command == "release":
+                if self.controller:
+                    self.reply(who, f"{self.controller} currently controls this bot.")
                 return
-
+        now = time.monotonic()
         if now < self.cooldown.get(who, 0):
             return
         self.cooldown[who] = now + .5
         try:
-            result = self.act(command, args, source, who)
+            result = self.act(command, args, who)
         except (Failure, ValueError) as error:
-            self.reply(source, who, str(error))
+            self.reply(who, str(error))
             return
         if not self.controllers and self.controller is None and result and command not in ("help", "status", "release"):
             self.controller = who
             result = f"{who} now controls this bot. {result}"
-        if result is None:
-            result = HELP if source == "whisper" else f"Prefix commands with !bot. {HELP}"
-        self.reply(source, who, result)
+        self.reply(who, result or HELP)
 
     def release_control(self):
         self.controller = None
         self.follow = self.target = self.create_reply = None
-        self.public_reply_at = 0
 
-    def act(self, command, args, source, who):
+    def act(self, command, args, who):
         value = args[0] if len(args) == 1 else ""
+        if command == "follow" and not args:
+            value = who
         if command in {"join", "follow", "speed"} and not value:
             return None
         if command == "release" and not args and who == self.controller:
@@ -251,8 +236,10 @@ class Bot:
             if self.room_id is not None or self.pending:
                 raise Failure("Leave the current room first.")
             self.follow = self.target = None
-            self.create_reply = source, who
-            self.open_room("items" in args)
+            self.pending, self.create_reply = "create", who
+            options = "Y" + OPTIONS[1:] if "items" in args else OPTIONS
+            self.lobby.say("Channel_AutoEnterRoomToS", member=self.nickname, room=0xFFFFFFFF,
+                           title="Tet4 Bot", options=options, limit=6, k200e="G", **self.channel_fields)
             kind = "Item" if "items" in args else "No Item"
             return f"Creating a public {kind} room; I'll start when players are ready."
         if command == "team":
@@ -286,12 +273,6 @@ class Bot:
             return (f"Tet4 Bot: {where}, adaptive up to {self.ppm} pieces/min{following}. "
                     f"Controller: {control}.")
         return None
-
-    def open_room(self, items):
-        self.pending = "create"
-        self.lobby.say("Channel_AutoEnterRoomToS", member=self.nickname, room=0xFFFFFFFF, title="Tet4 Bot",
-                       options="Y" + OPTIONS[1:] if items else OPTIONS, limit=6, k200e="G",
-                       **self.channel_fields)
 
     def room_players(self):
         return [self.members.get(seat, "") if seat not in self.watching else ""
@@ -352,9 +333,6 @@ class Bot:
         while True:
             if not self.pending and not self.round_active and time.monotonic() >= self.try_after:
                 self.navigate()
-                if (self.home and self.game is None and not self.pending
-                        and self.target is None and self.follow is None):
-                    self.open_room(self.home == "items")
             self.try_auto_start()
             self.refresh_rooms_if_due()
             await asyncio.sleep(.25)
@@ -415,11 +393,9 @@ class Bot:
                     self.release_control()
             elif event == "Channel_DetectGhostToC":
                 self.lobby.say("Channel_DetectGhostToS", value=59 - body.value)
-            elif event == "Chatting_HanChatStringToC":
-                self.command("lobby", body.chat.member, body.chat.text.message)
             elif event == "Channel_InviteGameToMemberToC":
                 inviter = body.member
-                allowed = (inviter in self.controllers if self.controllers or self.home
+                allowed = (inviter in self.controllers if self.controllers
                            else self.controller in (None, inviter))
                 if (allowed and not self.pending and not self.round_active and not self.follow
                         and self.room_id is None):
@@ -440,10 +416,10 @@ class Bot:
                     await self.enter_room(body)
                     self.target = None
                     if create_reply:
-                        self.reply(*create_reply, f"I joined room {self.room_id}.")
+                        self.reply(create_reply, f"I joined room {self.room_id}.")
                 except (Failure, OSError, TimeoutError) as error:
                     if create_reply:
-                        self.reply(*create_reply, "I could not create or enter the room.")
+                        self.reply(create_reply, "I could not create or enter the room.")
                     self.try_after = time.monotonic() + 5
                     log.info("Could not enter room: %s", error)
 
@@ -452,7 +428,7 @@ class Bot:
             if line.strip():
                 body = json.loads(line)
                 if body.get("event") == "whisper":
-                    self.command("whisper", body["name"], body["text"])
+                    self.command(body["name"], body["text"])
                 elif body.get("event") == "unwatched":
                     self.unwatched = time.monotonic() + UNWATCHED_PAUSE
 
@@ -518,8 +494,6 @@ class Bot:
                 elif (event == "Room_OrderTypeTeamSetAutoTetris" and body.seat == self.seat
                       and body.team in range(4) and not self.round_active):
                     self.change_team(body.team)
-                elif event == "Chatting_ChatStringToC":
-                    self.command("room", body.member, body.k41e)
                 elif event == SPEED and body.kind == 6:
                     self.watching = {seat for seat in range(6) if body.seat & (1 << seat)}
                 elif event == SPEED and body.kind == 3 and body.seat == self.seat:

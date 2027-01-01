@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import random
 import time
@@ -89,26 +90,26 @@ class EngineTest(unittest.TestCase):
         bot = Bot(["127.0.0.1"], 1, "bot", "Tet4Bot", tls=False)
         bot.online_members = {"captain", "John1"}
         with self.assertRaises(Failure) as raised:
-            bot.act("follow", ["john"], "whisper", "owner")
+            bot.act("follow", ["john"], "owner")
         self.assertIn("Did you mean John1?", str(raised.exception))
-        reply = bot.act("follow", ["captain"], "whisper", "owner")
+        reply = bot.act("follow", ["captain"], "owner")
         self.assertIn("will join when they enter an eligible room", reply)
-        self.assertIn("waiting for a room", bot.act("status", [], "whisper", "owner"))
+        self.assertIn("waiting for a room", bot.act("status", [], "owner"))
 
         bot.rooms = {7: SimpleNamespace(
             room=7, state=True, options="R000MNN", private=False,
             playing=False, limit=6,
             players=[SimpleNamespace(member="captain")],
         )}
-        reply = bot.act("follow", ["captain"], "whisper", "owner")
+        reply = bot.act("follow", ["captain"], "owner")
         self.assertIn("cannot enter room 7", reply)
         self.assertIn("No Item", reply)
-        self.assertIn("room 7:", bot.act("status", [], "whisper", "owner"))
+        self.assertIn("room 7:", bot.act("status", [], "owner"))
 
         bot.rooms[7].options = "N000MNN"
-        reply = bot.act("follow", ["captain"], "whisper", "owner")
+        reply = bot.act("follow", ["captain"], "owner")
         self.assertIn("will join room 7", reply)
-        self.assertIn("room 7)", bot.act("status", [], "whisper", "owner"))
+        self.assertIn("room 7)", bot.act("status", [], "owner"))
 
     def test_leave_waits_only_for_an_active_round(self):
         class Lobby:
@@ -129,14 +130,14 @@ class EngineTest(unittest.TestCase):
         bot.lobby, bot.game = Lobby(), Game()
         bot.follow = "captain"
         bot.round_active = False
-        assert bot.act("leave", [], "whisper", "owner") == "Leaving for the lobby."
+        assert bot.act("leave", [], "owner") == "Leaving for the lobby."
         assert bot.target == 0 and bot.leaving
         assert bot.game.sent == [("Room_ExitRoomToS", {"member": "Tet4Bot"})]
         bot.leaving = False
         bot.game.sent.clear()
         bot.follow = "captain"
         bot.round_active = True
-        reply = bot.act("leave", [], "whisper", "owner")
+        reply = bot.act("leave", [], "owner")
         assert "after the current round" in reply
         assert bot.target == 0 and not bot.leaving
         assert bot.game.sent == []
@@ -344,21 +345,19 @@ class BotTest(ServerTest):
         running = asyncio.create_task(bot.run("test-pass-2", register=True))
         self.addAsyncCleanup(self.stop, running)
         await self.eventually(lambda: room in bot.rooms and bot.whisper)
-        stranger.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message="!bot leave")))
+        tell = await self.whispering("captain")
+        (await self.whispering("stranger"))("leave")
         await asyncio.sleep(.15)
         self.assertIsNone(bot.target)
-        # Lobby, room and whisper are each handled on their own authenticated connection.
-        controller.lobby.say("Chatting_HanChatStringToS",
-                             chat=dict(text=dict(message="!bot follow captain")))
+        for line in "!bot leave", "leave":                  # the chat is not for it
+            controller.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message=line)))
+        tell("follow")                                      # whoever says so
         await self.eventually(lambda: bot.room_id == room and bot.seat is not None)
         await asyncio.sleep(.55)
-        controller.room.say("Chatting_ChatStringToS", k41e="!bot speed 80")
+        tell("speed 80")
         await self.eventually(lambda: bot.ppm == 80)
         await asyncio.sleep(.55)
-        _, wire, _ = await json_request(self.host, False, op="friends", name="captain",
-                                             ticket=(await self.ticket("captain")))
-        self.addCleanup(wire.close)
-        send_json(wire, op="whisper", name="Tet4Bot", text="!bot speed 120")
+        tell("speed 120")
         await self.eventually(lambda: bot.ppm == 120)
         await stranger.join_room(room)
         controller.room.say("Room_OrderTypeLetsGameStartTetris",
@@ -377,7 +376,7 @@ class BotTest(ServerTest):
         done = await controller.room.hear(OUT)
         self.assertEqual(done.seat, 1)
         await self.eventually(lambda: not bot.round_active)
-        send_json(wire, op="whisper", name="Tet4Bot", text="!bot leave")
+        tell("leave")
         await self.eventually(lambda: bot.room_id is None)
         self.assertFalse(running.done())
 
@@ -395,7 +394,7 @@ class BotTest(ServerTest):
         running = asyncio.create_task(bot.run("test-pass-2", register=True))
         self.addAsyncCleanup(self.stop, running)
         await self.eventually(lambda: 1 in bot.rooms and bot.whisper)
-        captain.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message="!bot join 1")))
+        (await self.whispering("captain"))("join 1")
         await self.eventually(lambda: bot.seat == 2)
         captain.room.say("Room_OrderTypeTeamSetAutoTetris", seat=2, team=1)
         team = await captain.room.hear("Room_OrderTypeChangeTeamTetris")
@@ -416,26 +415,29 @@ class BotTest(ServerTest):
         self.assertEqual(sum(map(any, bot.board.rows)), 2)
 
 
-    async def test_it_keeps_a_room_open_and_nobody_leads_it_away(self):
-        guest = await self.player("guest")
-        bot = Bot([self.host], None, "botaccount", "Tet4Bot", tls=False, room="items")
+    async def test_it_stays_in_its_room_for_whoever_comes(self):
+        captain, guest = await self.player("captain"), await self.player("guest")
+        room = await captain.create_room(options="N000MNN", limit=3)
+        bot = Bot([self.host], None, "botaccount", "Tet4Bot", ["captain"], tls=False)
         running = asyncio.create_task(bot.run("test-pass-2", register=True))
         self.addAsyncCleanup(self.stop, running)
-        await self.eventually(lambda: bot.room_id is not None and bot.seat == 0)
-        self.assertEqual((bot.room_options[0], bot.auto_start), ("Y", True))
-        for command in "!bot leave", "!bot release", "!bot follow guest":
-            guest.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message=command)))
-            await asyncio.sleep(.1)
-        self.assertEqual((bot.target, bot.follow, bot.controller), (None, None, None))
-        await guest.join_room(bot.room_id)
-        await guest.room.hear(START)
-        await guest.die(seat=1)
-        await self.eventually(lambda: not bot.round_active)
-        guest.room.say("Room_ExitRoomToS", member="guest")
-        await self.eventually(lambda: len(bot.members) == 1)
-        bot.game.close()                                    # whatever throws it out
-        await self.eventually(lambda: bot.game is None)
-        await self.eventually(lambda: bot.room_id is not None and bot.seat == 0)
+        await self.eventually(lambda: room in bot.rooms and bot.whisper)
+        (await self.whispering("captain"))(f"join {room}")
+        await self.eventually(lambda: bot.seat == 1)
+        captain.room.say("Room_ExitRoomToS", member="captain")
+        await captain.room.hear("Room_DeleteMemberToC")
+        captain.lobby.close()
+        await self.eventually(lambda: "captain" not in bot.online_members)
+        self.assertEqual((bot.room_id, bot.room_host, len(bot.members)), (room, "Tet4Bot", 1))
+        for command in "leave", "follow", "release":
+            (await self.whispering("guest"))(command)
+        for _ in range(2):
+            await guest.join_room(room)
+            await guest.room.hear(START)
+            await guest.die(seat=0)
+            guest.room.say("Room_ExitRoomToS", member="guest")
+            await self.eventually(lambda: len(bot.members) == 1 and not bot.round_active)
+        self.assertEqual((bot.room_id, bot.target, bot.follow), (room, None, None))
 
     async def test_follow_moves_with_target_between_rooms(self):
         controller = await self.player("captain")
@@ -444,8 +446,7 @@ class BotTest(ServerTest):
         self.addAsyncCleanup(self.stop, running)
         await self.eventually(lambda: bot.whisper)
         room = await controller.create_room(options="N000MNN", limit=3)
-        controller.lobby.say("Chatting_HanChatStringToS",
-                             chat=dict(text=dict(message="!bot follow captain")))
+        (await self.whispering("captain"))("follow captain")
         await self.eventually(lambda: bot.room_id == room and bot.seat is not None)
         controller.room.say("Room_ExitRoomToS", member="captain")
         await controller.room.hear("Room_DeleteMemberToC")
@@ -462,13 +463,11 @@ class BotTest(ServerTest):
         running = asyncio.create_task(bot.run("test-pass-2", register=True))
         self.addAsyncCleanup(self.stop, running)
         await self.eventually(lambda: room in bot.rooms and bot.whisper)
-        controller.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message="!bot status")))
-        line = None
-        while not line or line.member != "Tet4Bot":
-            line = (await controller.lobby.hear("Chatting_HanChatStringToC")).chat
-        self.assertIn("adaptive", line.text.message)
+        tell = await self.whispering("captain")
+        tell("status")
+        self.assertIn("adaptive", await tell.answer())
         await asyncio.sleep(.55)
-        controller.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message=f"!bot join {room}")))
+        tell(f"join {room}")
         await self.eventually(lambda: bot.room_id == room and bot.seat == 1)
         async def start():
             controller.room.say("Room_OrderTypeLetsGameStartTetris",
@@ -507,7 +506,7 @@ class BotTest(ServerTest):
         running = asyncio.create_task(bot.run("test-pass-2", register=True))
         self.addAsyncCleanup(self.stop, running)
         await self.eventually(lambda: bot.whisper)
-        controller.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message="!bot create")))
+        (await self.whispering("captain"))("create")
         await self.eventually(lambda: bot.room_id is not None and bot.seat == 0)
         await controller.join_room(bot.room_id)
         reply = await controller.room.hear(START)
@@ -527,12 +526,11 @@ class BotTest(ServerTest):
         running = asyncio.create_task(bot.run("test-pass-2", register=True))
         self.addAsyncCleanup(self.stop, running)
         await self.eventually(lambda: bot.whisper)
-        controller.lobby.say("Chatting_HanChatStringToS",
-                             chat=dict(text=dict(message="!bot create")))
+        tell = await self.whispering("captain")
+        tell("create")
         await self.eventually(lambda: bot.room_id is not None and bot.seat == 0)
-        async with asyncio.timeout(3):
-            while (await controller.lobby.hear("Chatting_HanChatStringToC")).chat.text.message != f"I joined room {bot.room_id}.":
-                pass
+        while await tell.answer() != f"I joined room {bot.room_id}.":
+            pass
         await guest.join_room(bot.room_id)
         started = await guest.room.hear(START)
         self.assertEqual(started.players[:2], ["Tet4Bot", "guest"])
@@ -556,39 +554,53 @@ class BotTest(ServerTest):
         self.addAsyncCleanup(self.stop, running)
         await self.eventually(lambda: "bobby" in bot.online_members)
 
-        async def send(player, message, reply_start):
-            player.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message=message)))
-            async with asyncio.timeout(3):
-                while True:
-                    line = (await player.lobby.hear("Chatting_HanChatStringToC")).chat
-                    if line.member == "Tet4Bot" and line.text.message.startswith(reply_start):
-                        return
+        tells = {player: await self.whispering(player.account) for player in (alice, bob)}
 
-        await send(alice, "!bot status", "Tet4 Bot:")
+        async def send(player, message, reply_start):
+            tells[player](message)
+            while not (await tells[player].answer()).startswith(reply_start):
+                pass
+
+        await send(alice, "status", "Tet4 Bot:")
         self.assertIsNone(bot.controller)
         await asyncio.sleep(.55)
-        await send(alice, "!bot speed absurd", "Set a speed")
+        await send(alice, "speed absurd", "Set a speed")
         self.assertIsNone(bot.controller)
-        await send(bob, "!bot speed 80", "bobby now controls")
-        await send(alice, "!bot speed 30", "bobby currently controls")
+        await send(bob, "speed 80", "bobby now controls")
+        await send(alice, "speed 30", "bobby currently controls")
         self.assertEqual((bot.controller, bot.ppm), ("bobby", 80))
         await asyncio.sleep(.55)
-        await send(bob, "!bot release", "Control released")
+        await send(bob, "release", "Control released")
         self.assertIsNone(bot.controller)
-        await send(alice, "!bot create", "alice now controls")
+        await send(alice, "create", "alice now controls")
         await self.eventually(lambda: bot.room_id and bot.seat == 0)
         alice.lobby.close()
         await self.eventually(lambda: bot.controller is None)
         self.assertIsNotNone(bot.room_id)
         await asyncio.sleep(.55)
-        await send(bob, "!bot speed 70", "bobby now controls")
+        await send(bob, "speed 70", "bobby now controls")
         self.assertEqual((bot.controller, bot.ppm), ("bobby", 70))
 
-    async def ticket(self, account):
+    async def whispering(self, account):
+        """Says something to the bot, as /w does in the original and in the browser."""
         _, writer, reply = await json_request(self.host, False, op="login", name=account,
-                                               password="test-pass-1")
+                                              password="test-pass-1")
         writer.close()
-        return reply["ticket"]
+        reader, writer, _ = await json_request(self.host, False, op="friends", name=account,
+                                               ticket=reply["ticket"])
+        self.addCleanup(writer.close)
+
+        def tell(text):
+            send_json(writer, op="whisper", name="Tet4Bot", text=text)
+
+        async def answer():
+            async with asyncio.timeout(5):
+                while (event := json.loads(await reader.readline())).get("event") != "whisper":
+                    pass
+            return event["text"]
+
+        tell.answer = answer
+        return tell
 
     @staticmethod
     async def stop(task):

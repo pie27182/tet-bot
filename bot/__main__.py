@@ -20,8 +20,6 @@ def main():
     parser.add_argument("--nick", default="Tet4Bot", help="nickname when setting up a new account")
     parser.add_argument("--controller", action="append", default=[], metavar="NICK",
                         help="restrict chat control to this nickname (repeatable)")
-    parser.add_argument("--room", nargs="?", choices=("no-items", "items"), const="no-items",
-                        help="keep a room of its own open; then only --controller may move it")
     parser.add_argument("--speed", type=int, choices=range(10, FASTEST + 1), default=FASTEST,
                         metavar="PPM", help="most pieces a minute")
     parser.add_argument("--seed", type=int, help="override the local game seed for a replay")
@@ -48,7 +46,7 @@ def main():
     log = logging.getLogger("bot")
     bot = Bot(args.host, args.channel, args.account, args.nick, args.controller,
               tls=False if args.local_plaintext else True, seed=args.seed,
-              speed=args.speed, room=args.room)
+              speed=args.speed)
     try:
         asyncio.run(bot.run(password, register=register,
                             remember=remember if should_save else None))
