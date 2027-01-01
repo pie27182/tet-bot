@@ -27,10 +27,9 @@ SPEED = "Room_OrderTypeSetSpeedLevelTetris"
 COUNTDOWN = 3
 FRAME = 1 / 60                                  # seconds: no key follows faster than the picture
 SWAPS = {"P": 6, "S": 7}                        # of hold in such a room, else 5 (0x591b40)
-USAGE = ("create [items]", "join ROOM", "follow [NICK]", "leave", "team 0/1/2/3",
-         "speed PPM", "status", "release", "help")
+USAGE = ("create [items]", "leave", "team 0/1/2/3", "status", "release", "help")
 COMMANDS = frozenset(entry.split()[0] for entry in USAGE)
-HELP = "Commands: " + " | ".join(USAGE)
+HELP = "Invite me to your room, or: " + " | ".join(USAGE)
 OPTIONS = "N000MNN"
 AUTO_START_DELAY = .75
 ROUND_PAUSE = 6                                 # seconds after a round, for those who want to leave
@@ -67,13 +66,12 @@ class Bot:
         self.room_options, self.room_host = "", ""
         self.lobby = self.game = self.whisper = None
         self.game_reader = self.play = None
-        self.target = self.follow = self.pending = None
+        self.pending = None
         self.leaving = self.round_active = False
+        self.visiting = False                   # in a room by invitation: until all others have gone
         self.leave_retry_at = 0
-        self.create_reply = None
+        self.asked_by = None                    # who made it go to a room
         self.cooldown = {}
-        self.room_refresh_at = 0
-        self.try_after = 0
         self.room_change_at = 0
         self.start_attempt_at = 0
         self.auto_start = True
@@ -128,7 +126,7 @@ class Bot:
                 host, self.tls, op="friends", name=self.account, ticket=account["ticket"])
             log.info("%s connected to channel %s", self.nickname, channel_id)
             tasks = [asyncio.create_task(coro) for coro in (
-                self.read_lobby(events), self.read_whispers(reader), self.follow_loop(),
+                self.read_lobby(events), self.read_whispers(reader), self.look_around(),
                 self.show_field())]
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
@@ -178,66 +176,22 @@ class Bot:
         self.reply(who, result or HELP)
 
     def release_control(self):
-        self.controller = None
-        self.follow = self.target = self.create_reply = None
+        self.controller = self.asked_by = None
 
     def act(self, command, args, who):
         value = args[0] if len(args) == 1 else ""
-        if command == "follow" and not args:
-            value = who
-        if command in {"join", "follow", "speed"} and not value:
-            return None
         if command == "release" and not args and who == self.controller:
             self.release_control()
             return "Control released. Anyone on this channel can control the bot."
-        if command == "join":
-            if not value.isascii() or not value.isdecimal() or not 1 <= int(value) <= 100:
-                raise Failure("Use a room number from 1 to 100.")
-            number = int(value)
-            self.available(number, waiting=True)
-            self.follow, self.target, self.try_after = None, number, 0
-            when = " after the current round" if self.round_active else ""
-            return f"Heading to room {number}{when}."
-        if command == "follow":
-            if value.casefold() == self.nickname.casefold():
-                raise Failure("Choose another player to follow.")
-            online = next((member for member in self.online_members
-                           if member.casefold() == value.casefold()), None)
-            if online is None:
-                folded = value.casefold()
-                similar = sorted(member for member in self.online_members
-                                 if folded in member.casefold() or member.casefold() in folded)
-                hint = f" Did you mean {', '.join(similar[:3])}?" if similar else ""
-                raise Failure(f"No player named {value} is online on this channel.{hint}")
-            value = online
-            self.follow, self.target, self.try_after = value, None, 0
-            self.room_refresh_at = 0
-            room = self.followed_room()
-            if room is None:
-                return f"Following {value} on this channel; I will join when they enter an eligible room."
-            try:
-                self.available(room.room)
-            except Failure as error:
-                return f"Following {value}, but I cannot enter room {room.room} yet: {error}"
-            return f"Following {value} on this channel; I will join room {room.room}."
         if command == "leave" and not args:
-            self.follow = None
             if self.game is None:
-                self.target = None
-                return "Following cleared."
-            if not self.round_active:
-                self.target = 0
-                self.leaving = True
-                self.leave_retry_at = time.monotonic() + 1
-                self.game.say("Room_ExitRoomToS", member=self.nickname)
-                return "Leaving for the lobby."
-            self.target = 0
-            return "Following cleared; returning to the lobby after the current round."
+                raise Failure("I am in the lobby.")
+            self.leaving = True
+            return f"Leaving for the lobby{' after the current round' if self.round_active else ''}."
         if command == "create" and args in ([], ["items"]):
             if self.room_id is not None or self.pending:
                 raise Failure("Leave the current room first.")
-            self.follow = self.target = None
-            self.pending, self.create_reply = "create", who
+            self.pending, self.asked_by = "create", who
             options = "Y" + OPTIONS[1:] if "items" in args else OPTIONS
             self.lobby.say("Channel_AutoEnterRoomToS", member=self.nickname, room=0xFFFFFFFF,
                            title="Tet4 Bot", options=options, limit=6, k200e="G", **self.channel_fields)
@@ -250,30 +204,11 @@ class Bot:
                 raise Failure("Wait until the round ends to change team.")
             self.change_team(int(value))
             return f"Team: {value}."
-        if command == "speed":
-            if not value.isascii() or not value.isdecimal() or int(value) < 10:
-                raise Failure("Set a speed of 10 pieces/min or more.")
-            self.ppm = int(value)
-            return f"Speed limit: {self.ppm} pieces/min."
         if command == "status" and not args:
             where = f"room {self.room_id}" if self.room_id is not None else "lobby"
-            following = ""
-            if self.follow:
-                following = f", following {self.follow}"
-                room = self.followed_room()
-                if room is None:
-                    following += " (waiting for a room)"
-                else:
-                    try:
-                        self.available(room.room)
-                    except Failure as error:
-                        following += f" (room {room.room}: {error})"
-                    else:
-                        following += f" (room {room.room})"
             control = self.controller or ("configured players" if self.controllers else "unclaimed")
             limit = f" up to {self.ppm} pieces/min" if self.ppm < inf else ""
-            return (f"Tet4 Bot: {where}, adaptive{limit}{following}. "
-                    f"Controller: {control}.")
+            return f"Tet4 Bot: {where}, adaptive{limit}. Controller: {control}."
         return None
 
     def room_players(self):
@@ -319,61 +254,27 @@ class Bot:
         except Failure as error:
             log.info("Could not start automatically: %s", error)
 
-    def available(self, number, waiting=False):
+    def refusal(self, inviter, number):
+        """Why it does not come, if so. Who is in a room is not even asked by the server."""
         room = self.rooms.get(number)
-        if room is None or not room.state:
-            raise Failure("That room is not in the lobby.")
-        if not supported(room.options):
-            raise Failure("Choose Item or No Item without a map.")
-        if room.private or room.options[6:7] == "F":
-            raise Failure("Choose a public room without a password.")
-        if not waiting and (room.playing or len(room.players) >= room.limit):
-            raise Failure("That room is playing or full.")
-        return room
+        if self.controllers and inviter not in self.controllers:
+            return "I only come to those I belong to."
+        if self.pending or self.game:
+            return "I am in another room, or on my way there."
+        if room and not supported(room.options):
+            return "I only play Item and No Item, without a map."
+        return None
 
-    async def follow_loop(self):
+    async def look_around(self):
         while True:
-            if not self.pending and not self.round_active and time.monotonic() >= self.try_after:
-                self.navigate()
-            self.try_auto_start()
-            self.refresh_rooms_if_due()
-            await asyncio.sleep(.25)
-
-    def refresh_rooms_if_due(self):
-        if not self.follow or not self.lobby or time.monotonic() < self.room_refresh_at:
-            return
-        self.lobby.say("Channel_GetRoomListToS", **self.channel_fields)
-        self.room_refresh_at = time.monotonic() + 2
-
-    def followed_room(self):
-        if not self.follow:
-            return None
-        return next((room for room in self.rooms.values()
-                     if any(player.member.casefold() == self.follow.casefold()
-                            for player in room.players)), None)
-
-    def navigate(self):
-        target = self.target
-        if self.follow:
-            room = self.followed_room()
-            target = room.room if room else None
-        if target is None or target == self.room_id:
-            return
-        if target:
-            try:
-                self.available(target)
-            except Failure:
-                return
-        if self.game:
-            if not self.leaving or time.monotonic() >= self.leave_retry_at:
+            now = time.monotonic()
+            if self.visiting and len(self.members) == 1 and now > self.room_change_at + 1:
                 self.leaving = True
-                self.leave_retry_at = time.monotonic() + 1
+            if self.leaving and self.game and not self.round_active and now >= self.leave_retry_at:
+                self.leave_retry_at = now + 1
                 self.game.say("Room_ExitRoomToS", member=self.nickname)
-        elif target:
-            self.pending = "join"
-            self.lobby.say("Channel_GameJoinRoomToS", member=self.nickname, room=target)
-        else:
-            self.target = None
+            self.try_auto_start()
+            await asyncio.sleep(.25)
 
     async def read_lobby(self, events):
         async for event, body in events:
@@ -396,33 +297,28 @@ class Bot:
             elif event == "Channel_DetectGhostToC":
                 self.lobby.say("Channel_DetectGhostToS", value=59 - body.value)
             elif event == "Channel_InviteGameToMemberToC":
-                inviter = body.member
-                allowed = (inviter in self.controllers if self.controllers
-                           else self.controller in (None, inviter))
-                if (allowed and not self.pending and not self.round_active and not self.follow
-                        and self.room_id is None):
-                    if not self.controllers and self.controller is None:
-                        self.controller = inviter
-                    self.pending = "join"
-                    self.lobby.say("Channel_ResponseInviteGameToS", member=self.nickname,
-                                   inviter=inviter, answer=0)
-                    self.lobby.say("Channel_GameJoinRoomToS", member=self.nickname,
-                                   room=body.room, password=body.password)
+                self.lobby.say("Channel_ResponseInviteGameToS", member=self.nickname,
+                               inviter=body.member, answer=0)       # closes the other's window
+                if refusal := self.refusal(body.member, body.room):
+                    self.reply(body.member, refusal)
+                    continue
+                self.pending, self.asked_by = "invitation", body.member
+                self.lobby.say("Channel_GameJoinRoomToS", member=self.nickname,
+                               room=body.room, password=body.password)
             elif event in ("Channel_GameJoinRoomToC", "Channel_CreateRoomToC") and self.pending:
-                self.pending = None
-                create_reply, self.create_reply = self.create_reply, None
+                visiting, self.pending = self.pending == "invitation", None
+                asked_by, self.asked_by = self.asked_by, None
                 try:
                     check(body)
                     if not supported(body.options):
                         raise Failure("The room changed to an unsupported mode.")
                     await self.enter_room(body)
-                    self.target = None
-                    if create_reply:
-                        self.reply(create_reply, f"I joined room {self.room_id}.")
+                    self.visiting = visiting
+                    if asked_by and not visiting:
+                        self.reply(asked_by, f"I joined room {self.room_id}.")
                 except (Failure, OSError, TimeoutError) as error:
-                    if create_reply:
-                        self.reply(create_reply, "I could not create or enter the room.")
-                    self.try_after = time.monotonic() + 5
+                    if asked_by:
+                        self.reply(asked_by, "I could not enter the room. Is it playing or full?")
                     log.info("Could not enter room: %s", error)
 
     async def read_whispers(self, reader):
@@ -433,6 +329,8 @@ class Bot:
                     self.command(body["name"], body["text"])
                 elif body.get("event") == "unwatched":
                     self.unwatched = time.monotonic() + UNWATCHED_PAUSE
+                elif body.get("event") == "request":
+                    send_json(self.whisper, op="add", name=body["name"])    # friends with everybody
 
     async def show_field(self):
         """The launchers of those who sit a game out show every field, or none (PROTOCOL.md of
@@ -474,8 +372,6 @@ class Bot:
                     self.room_changed()
                 elif event == "Room_DeleteMemberToC":
                     if body.member == self.nickname:
-                        if not self.leaving:
-                            self.target = self.follow = None
                         return
                     self.members.pop(body.seat, None)
                     self.teams.pop(body.seat, None)
@@ -538,7 +434,7 @@ class Bot:
             self.teams.clear()
             self.watching.clear()
             self.game = self.game_reader = self.seat = self.room_id = None
-            self.leaving = False
+            self.leaving = self.visiting = False
             self.leave_retry_at = 0
 
     def end_round(self):

@@ -22,24 +22,26 @@ exists, give the password once in `TET4_BOT_PASSWORD`. A test server on the same
 
 ## Talk to it
 
-Whisper to it in the chat, in the original or in the browser: `/w Tet4Bot create`. It obeys the first who tells it to do
-something, until that player whispers `release` or has left the server. Then it stays where it is, plays on, and
-obeys the next. With `--controller NICKNAME` it obeys nobody else.
+It is friends with everybody who asks. From your room invite it like any player in the lobby, in the original or in the
+browser: it comes, and goes back to the lobby when all others have left that room. If it cannot come it whispers why. Who
+is in a room already cannot be invited; the list of friends shows where it is.
+
+The rest it is told by a whisper in the chat: `/w Tet4Bot create`.
 
 | | |
 |---|---|
-| `create`, `create items` | opens a room, starts each round by itself |
-| `join 12` | goes to that room |
-| `follow Alice`, `follow` | goes wherever Alice is, or you |
+| `create`, `create items` | opens a room of its own and starts each round by itself |
 | `leave` | back to the lobby |
 | `team 1` | 0 to 3, while waiting; 0 is none |
-| `speed 80` | at most so many pieces a minute, 10 or more |
-| `status`, `release`, `help` | |
+| `release` | now others can tell it what to do |
+| `status`, `help` | |
 
-In a room it stays when all others have gone, and starts again as soon as somebody comes in.
-As the host it waits six seconds after each round, so that one can leave. What changes the room waits
-for the end of the round. It plays No Item and Item without a map, with up to six players and
-in teams. Race, Survival, Painting, maps and rooms with a password are still missing.
+In a room of its own it stays when all others have gone, and starts again as soon as somebody comes in. It obeys the first
+who tells it to do something, until that player whispers `release` or has left the server; then the next. An invitation
+does not count as that. With `--controller NICKNAME` it obeys nobody else, and comes to nobody else.
+
+As the host it waits six seconds after each round, so that one can leave. It leaves only after the round. It plays No Item
+and Item without a map, with up to six players and in teams. Race, Survival, Painting and maps are still missing.
 
 ## How it plays
 
