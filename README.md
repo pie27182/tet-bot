@@ -76,21 +76,23 @@ guides of Hard Drop did not make it stronger either.
 
 Between moves that are about as good it takes one or another, so no two games are the same.
 
-**How well it plays.** About as well as the others, so that both sides win rounds: [adaptive.py](bot/adaptive.py).
+**How well it plays.** About as well as the others, so that it wins no more than its share of the rounds, half of them
+between two: [adaptive.py](bot/adaptive.py).
 
 - From the pieces they place and what they clear it takes their speed and the skill it needs, before each piece: the
-  speed from the last twelve seconds, the rows from the last forty. A clear counts as between two players, since with six
-  in the room it sends fewer rows. In a room with several the strongest count most, and team mates do not.
+  speed from the last twelve seconds, the rows from the last forty. A clear counts as between two players, since with
+  six in the room it sends fewer rows. Team mates do not count.
+- It is about a tenth faster than the slowest of the others, and more only if it takes more to send as many rows as the
+  strongest. It thinks, then moves and drops, and no two pieces take the same time.
 - It does not lose on purpose. With less skill it knows less and looks less far ahead, but makes no mistakes by chance:
   against most players it builds up neatly, and only for beginners it leaves holes, about as many as they do. At every
   skill it takes the rows that it can send, and presses who stands high.
-- It is never slower than the others, and a little faster than the slow ones. It thinks, then moves and drops, and no two
-  pieces take the same time.
 - While it stands higher than the others it tries harder, but never less because it is winning.
-- From round to round it tries harder after it has lost and less after it has won.
-- As long as nobody falls behind, each round is a little harder than the last, and much harder if the others have become
-  stronger, too. It does not know who else is a bot, so bots among themselves soon play as well and as fast as they can, up
-  to `--speed`. With somebody new it starts again.
+- From round to round it tries harder after it has won less than its share, and less after it has won more.
+- In the first round with somebody new only they count, so it comes to their level at once. Whoever came last three
+  times in a row gets such a round, too, and later less often.
+- It does not know who else is a bot. Bots among themselves drive each other on until they play as well and as fast as
+  they can, up to `--speed`, but only while everybody in the room comes along. So they do not run away from a player.
 
 | `bot/` | |
 |---|---|

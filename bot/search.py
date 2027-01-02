@@ -206,8 +206,8 @@ def taste(skill):
 
 def pressure(foe):
     """How much to press opponents that stand so high. Who stands low survives what comes, so
-    there is time to build. Measured against the same search without it, at the same speed: 52 to 56
-    of 100 rounds won between two, 57 to 59 between four."""
+    there is time to build. Measured against the same search without it, at the same speed: 50 to 53
+    of 100 rounds won between two, 56 between four."""
     return min(2, max(0, (foe - 8) / 4))
 
 

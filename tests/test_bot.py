@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 import os
 import random
 import time
@@ -13,7 +14,7 @@ from unittest import mock
 import mino
 
 from bot import items
-from bot.adaptive import Adaptation, skill_for, together
+from bot.adaptive import ROWS, Adaptation, skill_for
 from bot.credentials import (credential_path, load_password, password_for, save_password)
 from bot.player import Bot, OUT, START, can_play, team_for
 from bot.engine import Bag, Board, Falling, GameRandom, Placement
@@ -253,18 +254,19 @@ class EngineTest(unittest.TestCase):
         self.assertEqual((sum(map(bool, piece)), following[:16].count(5), hold), (4, 4, bytes(16)))
 
     def test_it_plays_as_well_as_the_other(self):
-        adaptive = Adaptation()
-        adaptive.begin({1: "quiet", 2: "fast"}, start=0)
-        adaptive.samples[1].placed.extend(range(0, 20, 4))
-        adaptive.samples[2].placed.extend(at / 2 for at in range(40))
-        pace, skill = adaptive.target({2}, now=20, limit=240)
-        adaptive.samples[2].sent.extend([(7, 4), (13, 5), (19, 4)])
-        self.assertGreater(adaptive.target({2}, now=20, limit=240)[1], skill)
-        slow, weak = adaptive.target({1}, now=20, limit=240)
-        self.assertGreater(pace, slow)
-        self.assertEqual(adaptive.target({2}, now=20, limit=42)[0], 42)
+        def against(pieces, sent=(), limit=240, lead=0):
+            adaptive = Adaptation()
+            adaptive.begin({1: "other"}, start=0)
+            adaptive.samples[1].placed.extend(20 * at / pieces for at in range(pieces))
+            adaptive.samples[1].sent.extend(sent)
+            return adaptive.target({1}, now=20, limit=limit, lead=lead)
+
+        rows = [(7, 4), (13, 5), (19, 4)]
+        self.assertGreater(against(40)[0], against(20)[0])
+        self.assertGreater(against(40, rows)[1], against(40)[1])
+        self.assertEqual(against(40, limit=42)[0], 42)
         # It tries harder while it is about to lose, and does not let go while it is about to win.
-        even, danger, ahead = (adaptive.target({2}, now=20, limit=240, lead=lead) for lead in (0, -.5, .5))
+        even, danger, ahead = (against(40, rows, lead=lead) for lead in (0, -.5, .5))
         self.assertGreater(danger, even)
         self.assertEqual(ahead, even)
 
@@ -302,21 +304,60 @@ class EngineTest(unittest.TestCase):
             adaptive.samples[2].placed.extend(range(20))
             adaptive.finish([result("fast", 1), result("bot", 2), result("quiet", 3)], "bot", 20)
         fast, quiet = adaptive.memory["fast"], adaptive.memory["quiet"]
-        self.assertGreater(fast.effort, 0)
-        self.assertLess(quiet.effort, 0)
         self.assertGreater(fast.pace, quiet.pace)
+        self.assertGreater(fast.effort, 0)                      # it has not won
         adaptive.begin({0: "quiet", 1: "fast"}, start=100)
         self.assertGreater(adaptive.target({1}, 100, 240), adaptive.target({0}, 100, 240))
         adaptive.finish([result("fast", 2), result("bot", 1, void=True)], "bot", 110)
         self.assertEqual(adaptive.memory["fast"].rounds, 2)
 
-    def test_players_that_go_by_each_other_do_not_drive_each_other_on(self):
-        self.assertAlmostEqual(together([90]), 90)
-        bots = [300, 20, 90]
-        for _ in range(200):
-            bots = [together([60, *bots[:at], *bots[at + 1:]]) for at in range(3)]
-        for each in bots:
-            self.assertAlmostEqual(each, 60, delta=1)
+    def rounds(self, people, bots, count):
+        """Plays rounds of half a minute without fields: who sends more rows is more likely to win.
+        people: what each places in a minute, and the rows with each piece. How often each has won, and
+        what the bots do in the end."""
+        chance, won = random.Random(count), dict.fromkeys([*people, *bots], 0)
+        for _ in range(count):
+            does = dict(people)
+            for own, bot in bots.items():
+                bot.begin({seat: name for seat, name in enumerate(won) if name != own}, start=0)
+            for now in range(30):
+                for own, bot in bots.items():
+                    pace, skill = bot.target(bot.samples, now, limit=600)
+                    does[own] = pace, ROWS[2][round(6 * skill)]
+                for bot in bots.values():
+                    for sample in bot.samples.values():
+                        pace, rows = does[sample.name]
+                        sample.placed.extend([now] * (int(pace * (now + 1) / 60) - int(pace * now / 60)))
+                        sample.sent.append((now, rows * pace / 60))
+            places = sorted(does, key=lambda name: -math.prod(does[name]) * chance.lognormvariate(0, .25))
+            won[places[0]] += 1
+            reports = [SimpleNamespace(member=name, rank=rank, left=False, void=False)
+                       for rank, name in enumerate(places, 1)]
+            for own, bot in bots.items():
+                bot.finish(reports, own, 30)
+        return won, {name: does[name] for name in bots}
+
+    def test_bots_drive_each_other_on_only_until_somebody_comes(self):
+        for count in (2, 3, 5):
+            bots = {f"bot{number}": Adaptation() for number in range(count)}
+            _, does = self.rounds({}, bots, 14)
+            self.assertGreater(min(pace for pace, _ in does.values()), 400)
+            # Somebody new is met at once at that speed, and after many rounds still is.
+            for turns in (1, 20):
+                won, does = self.rounds({"guest": (90, .3)}, bots, turns)
+                for pace, _ in does.values():
+                    self.assertAlmostEqual(pace, 95, delta=15)
+            self.assertIn(won["guest"], range(1, 12))
+            _, does = self.rounds({"pro": (170, .45)}, bots, 1)
+            self.assertGreater(min(pace for pace, _ in does.values()), 150)
+
+    def test_who_is_always_last_gets_a_round_and_the_strong_the_others(self):
+        bot, people = Adaptation(), {"strong": (150, .45), "weak": (40, .1)}
+        self.rounds(people, {"bot": bot}, 3)
+        self.assertEqual(bot.memory["weak"].last, 3)
+        for strong in (False, True, True):
+            pace, rows = self.rounds(people, {"bot": bot}, 1)[1]["bot"]
+            self.assertEqual(pace * rows > 30, strong)
 
     def build(self, skill, pieces=80, seed=5):
         """Alone, without garbage: how many pieces make a hole, the rows and the fours."""
@@ -366,27 +407,6 @@ class EngineTest(unittest.TestCase):
         self.assertEqual([team_for(teams, own) for teams, own in (
             ([0, 0], 0), ([2, 0], 2), ([3, 0], 3), ([1, 1, 2, 0], 1), ([1, 2, 0], 2), ([1, 3, 0], 0))],
             [0, 3, 1, 2, 2, 1])
-
-    def test_bots_drive_each_other_on_until_somebody_falls_behind(self):
-        def play(adaptive, others, first, pieces=20):
-            adaptive.begin(dict(enumerate(others)), start=0)
-            for sample in adaptive.samples.values():
-                sample.placed.extend(20 * at / pieces for at in range(pieces))
-                sample.sent.append((1, pieces))
-            adaptive.finish([SimpleNamespace(member=name, rank=rank, left=False, void=False) for rank, name
-                             in enumerate((*others[:first], "bot", *others[first:]), 1)], "bot", 20)
-
-        adaptive, steady = Adaptation(), Adaptation()
-        for turn in range(12):
-            play(steady, ["other"], turn % 2)
-            play(adaptive, ["other"], turn % 2, pieces=20 + 10 * turn)
-        self.assertGreater(steady.drive, 0)
-        self.assertGreater(adaptive.drive, steady.drive)        # the other goes along
-        play(adaptive, ["other", "guest"], 1)                   # with somebody new it starts again
-        self.assertLess(adaptive.drive, .2)
-        for turn in range(6):
-            play(adaptive, ["other", "guest"], turn % 2)
-        self.assertLess(adaptive.drive, 0)
 
     def test_three_times_a_good_item_helps_nobody_else(self):
         bot, said = Bot(["127.0.0.1"], 1, "bot", "Tet4Bot", tls=False), []
