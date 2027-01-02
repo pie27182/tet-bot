@@ -5,17 +5,18 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
 from math import exp
 
-WINDOW = 12                         # seconds of a round that count
-GUESS, SURE = 2, 5                  # so many seconds weighs what was known before: nothing, or rounds
-PACE, SWIFT = 120, 400              # pieces a minute: of somebody unknown, and when each sends a row
-LEAST, BRISK = 45, .5               # it is faster than the others if they are slow
-LEAD = 1.5                          # who stands higher is pressed less, by this at most
+WINDOW, LONG = 12, 40               # seconds of a round that count for the speed, and for the rows
+GUESS, SURE, SLOW = 2, 5, 40        # so many seconds weighs what was known: a guess, rounds, the rows
+PACE, SWIFT = 90, 400               # pieces a minute: of somebody unknown, and when each sends a row
+LEAST, BRISK = 28, .5               # it is faster than the others if they are slow
+WEAK = .1                           # rows with each piece: for less nobody is taken to be weaker
+DANGER = 1                          # how much harder it tries the higher it stands above the others
 LESSON = .25                        # what a lost round adds to the effort, and a won one takes
-DRIVE, BEHIND = .1, -.4             # added each round that nobody's effort is below; else a lesson off
+DRIVE, BEHIND = .05, -.4            # added each round that nobody's effort is below; else a lesson off
+ALONG, PUSH = 1.1, 4                # the others have become so many times stronger: so many times that
 STRONGER = 8                        # how much more the strong count in a room than the weak
 # Rows sent with each piece by skill, from 0 to 1, if it sees two next pieces or six: measured.
-ROWS = {2: (.076, .185, .339, .47, .50), 6: (.116, .243, .505, .7, .75)}
-SLIPS, SHADE = 76, 4                # in the unit of weights.json: a beginner's, and anybody's
+ROWS = {2: (.07, .1, .15, .28, .43, .49, .54), 6: (.11, .19, .26, .37, .46, .7, .76)}
 
 
 def bounded(value, low=0.0, high=1.0):
@@ -32,15 +33,14 @@ class Sample:
     stopped: float | None = None
 
     def rates(self, start, now):
-        """Seconds watched, then pieces and rows in a minute."""
+        """Seconds watched and pieces in a minute, then the same for the rows, which come seldom."""
         end = now if self.stopped is None else self.stopped
-        since = max(start, end - WINDOW)
-        seconds = end - since
+        seconds, long = min(WINDOW, end - start), min(LONG, end - start)
         if seconds < 3:
-            return 0, 0, 0
-        pieces = sum(since <= at <= end for at in self.placed)
-        rows = sum(lines for at, lines in self.sent if since <= at <= end)
-        return seconds, pieces * 60 / seconds, rows * 60 / seconds
+            return 0, 0, 0, 0
+        pieces = sum(end - seconds <= at <= end for at in self.placed)
+        rows = sum(lines for at, lines in self.sent if end - long <= at <= end)
+        return seconds, pieces * 60 / seconds, long, rows * 60 / long
 
 
 @dataclass
@@ -51,12 +51,12 @@ class Opponent:
     effort: float = 0               # more than 0: needs more than it seems
     rounds: int = 0
 
-    def learn(self, seconds, pace, attack):
+    def learn(self, seconds, pace, long, attack):
         if seconds:
             self.pace += seconds / (seconds + (SURE if self.rounds else GUESS)) * (pace - self.pace)
             if not self.rounds:             # the speed shows sooner than the rows
                 self.attack = self.pace ** 2 / SWIFT
-            self.attack += seconds / (seconds + SURE) * (attack - self.attack)
+            self.attack += long / (long + SLOW) * (attack - self.attack)
         return self
 
 
@@ -67,22 +67,12 @@ def together(values):
 
 
 def skill_for(rows, sees=6):
-    """The skill that sends so many rows with each piece; more than 1 if none does, and down to
-    -0.5 for who sends nothing."""
+    """The skill that sends so many rows with each piece, 0 to 1; more than 1 if none does."""
     known = ROWS[sees]
-    if rows < known[0]:
-        return (rows / known[0] - 1) / 2
     for at, (low, high) in enumerate(zip(known, known[1:])):
         if rows < high:
-            return (at + (rows - low) / (high - low)) / (len(known) - 1)
+            return max(0, at + (rows - low) / (high - low)) / (len(known) - 1)
     return rows / known[-1]
-
-
-def manner(skill):
-    """How a skill thinks: what choose() in search.py takes."""
-    able = max(0, skill)
-    return dict(width=round(2 + 14 * able ** 2), depth=round(1 + 6 * able), greed=able,
-                slips=SHADE + SLIPS * (1 - skill) ** 2)
 
 
 class Adaptation:
@@ -91,12 +81,13 @@ class Adaptation:
         self.samples = {}
         self.start = 0.0
         self.company, self.drive = set(), 0     # the others, and how far they have driven each other
+        self.usual = 0                          # how strong these were
 
     def begin(self, players, start):
         self.samples = {seat: Sample(name) for seat, name in players.items()}
         self.start = start
         if self.company != set(players.values()):
-            self.company, self.drive = set(players.values()), 0
+            self.company, self.drive, self.usual = set(players.values()), 0, 0
 
     def target(self, seats, now, limit, lead=0, sees=6):
         """Pieces a minute and skill, 0 to 1. lead: how much higher the others stand than the bot,
@@ -109,8 +100,8 @@ class Adaptation:
         known = known or [Opponent()]
         pace = together([each.pace for each in known])
         pace = min(limit, max(pace, LEAST + BRISK * pace))
-        attack = together([each.attack * exp(each.effort) for each in known]) * exp(self.drive - LEAD * lead)
-        skill = skill_for(attack / pace, sees)
+        attack = together([max(each.attack, WEAK * each.pace) * exp(each.effort) for each in known])
+        skill = skill_for(attack * exp(self.drive + DANGER * max(0, -lead)) / pace, sees)
         # What skill cannot do, speed has to.
         return min(limit, pace * max(1, skill)), min(1, skill)
 
@@ -120,7 +111,7 @@ class Adaptation:
                   if report.rank and not report.left and not report.void}
         if own_name not in ranked:
             return
-        behind = False
+        behind, known = False, []
         for sample in self.samples.values():
             if sample.name not in ranked or not sample.placed:
                 continue
@@ -131,7 +122,13 @@ class Adaptation:
             player.effort = bounded(player.effort, -2, 2)
             behind |= player.effort < BEHIND
             player.rounds += 1
+            known.append(player.attack)
             self.memory[sample.name] = player
             if len(self.memory) > 128:
                 self.memory.popitem(last=False)
-        self.drive = bounded(self.drive + (-LESSON if behind else DRIVE), -2, 2)
+        if known:
+            strong = together(known)
+            before = self.usual or strong
+            self.usual = (strong + before) / 2
+            push = DRIVE * (PUSH if strong > ALONG * before else 1)
+            self.drive = bounded(self.drive + (-LESSON if behind else push), -2, 2)

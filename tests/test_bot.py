@@ -13,13 +13,14 @@ from unittest import mock
 import mino
 
 from bot import items
-from bot.adaptive import Adaptation, manner, skill_for, together
+from bot.adaptive import Adaptation, skill_for, together
 from bot.credentials import (credential_path, load_password, password_for, save_password)
 from bot.player import Bot, OUT, START, can_play, team_for
 from bot.engine import Bag, Board, Falling, GameRandom, Placement
 from bot.protocol import (SHARED_BAG, Failure, confirmed_piece_seed,
                              json_request, send_json)
-from bot.search import ONE_OF, SHAPES, Move, State, choose, features, learnt, pack, places, pressure, put
+from bot.search import (ONE_OF, SHAPES, Move, State, choose, features, learnt, pack, places, pressure, put,
+                        taste)
 from bot.watched import LAYOUT, field
 
 from .support import ServerTest
@@ -133,7 +134,7 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(set(order[:7]), set(range(7)))
         self.assertEqual(set(order[7:]), set(range(7)))
         state = State(pack(Board().rows))
-        self.assertEqual(choose(state, order[:5], width=5), choose(state, order[:5], width=5))
+        self.assertEqual(*(choose(state, order[:5], random=random.Random(1)) for _ in range(2)))
 
     def test_the_search_finds_all_places_a_player_can_reach(self):
         chance = random.Random(1)
@@ -178,18 +179,30 @@ class EngineTest(unittest.TestCase):
         self.assertEqual((lines, spin), (3, 2))
 
     def test_it_sends_now_when_the_other_stands_high(self):
-        """Two rows now, or wait for the I that makes four of it?"""
+        """Two rows now, or wait for the I that makes four of it? By the first two pieces."""
         self.assertEqual([pressure(foe) for foe in (0, 8, 12, 20)], [0, 0, 1, 2])
-        chance, now = random.Random(3), [0, 0]
-        for _ in range(40):
+        chance, sent = random.Random(3), {0: 0, 2: 0}
+        for seed in range(40):
             rows = [(0,) * 10] * 12 + [tuple(int(x != 4 and chance.random() < .97) for x in range(10))] * 8
-            state = State(pack(rows), None, 5)
-            queue = [chance.randrange(7) for _ in range(3)]
-            for at, press in enumerate((0, 2)):
-                move = choose(state, queue, press=press)
-                lines = put(state.field, SHAPES[move.kind][move.turn], move.place)[1]
-                now[at] += mino.sent(mino.kind(lines, move.spin, False), 2, 0)
-        self.assertGreaterEqual(now[1], now[0])
+            pieces = [chance.randrange(7) for _ in range(5)]
+            for press in sent:
+                queue, state = list(pieces), State(pack(rows), None, 5)
+                for _ in range(2):
+                    state, lines, spin = self.move(state, queue, press=press, random=random.Random(seed))
+                    sent[press] += mino.sent(mino.kind(lines, spin, False), 2, 0)
+        self.assertGreater(sent[2], sent[0])
+
+    def move(self, state, queue, **options):
+        """The bot's next one: the state after it, its rows and spin. The queue goes on."""
+        move = choose(state, queue[:3], **options)
+        held = state.held
+        if move.hold:
+            held = queue[0]
+            if state.held is None:
+                queue.pop(0)
+        queue.pop(0)
+        there, lines = put(state.field, SHAPES[move.kind][move.turn], move.place)
+        return state._replace(field=there, held=held), lines, move.spin
 
     def test_it_makes_four_rows_and_an_empty_field(self):
         after, lines, _ = self.play(drawn(*["####.#####"] * 4), [2])
@@ -197,15 +210,9 @@ class EngineTest(unittest.TestCase):
 
     def test_it_finishes_a_perfect_clear_opener(self):
         state, queue = State(pack(drawn("###....###", "###...####", "###..#####",
-                                        "###...####").rows)), [0, 2, 1]
+                                        "###...####").rows), held=3, swaps=0), [0, 2, 1]
         while queue and state.field != pack(Board().rows):
-            move = choose(state, queue, width=16)
-            if move.hold and state.held is None:
-                state = state._replace(held=queue.pop(0))
-            elif move.hold:
-                queue[0], state = state.held, state._replace(held=queue[0])
-            queue.pop(0)
-            state = state._replace(field=put(state.field, SHAPES[move.kind][move.turn], move.place)[0])
+            state, *_ = self.move(state, queue)
         self.assertEqual(state.field, pack(Board().rows))
 
     def test_the_network_knows_a_good_field(self):
@@ -216,12 +223,12 @@ class EngineTest(unittest.TestCase):
 
     def test_it_does_not_always_play_the_same(self):
         state, queue = State(pack(Board().rows)), [1, 5, 6]
-        moves = {choose(state, queue, random=random.Random(seed), **manner(1)) for seed in range(20)}
+        moves = {choose(state, queue, random=random.Random(seed)) for seed in range(20)}
         self.assertGreater(len(moves), 1)
         # But never leaves the better move for a much worse one.
         ready = State(pack(drawn(*["####.#####"] * 4).rows))
         for seed in range(20):
-            move = choose(ready, [2, 5, 6], random=random.Random(seed), **manner(1))
+            move = choose(ready, [2, 5, 6], random=random.Random(seed), skill=seed / 19)
             self.assertEqual(put(ready.field, SHAPES[2][move.turn], move.place)[1], 4)
 
     def test_it_sees_no_more_than_a_player(self):
@@ -234,8 +241,8 @@ class EngineTest(unittest.TestCase):
 
     def test_hold_only_as_often_as_allowed(self):
         state = State(pack(drawn(*["####.#####"] * 4).rows), held=2, swaps=1)
-        self.assertTrue(choose(state, [1, 5, 6], depth=1).hold)
-        self.assertFalse(choose(state._replace(swaps=0), [1, 5, 6], depth=1).hold)
+        self.assertTrue(choose(state, [1, 5, 6], skill=0).hold)
+        self.assertFalse(choose(state._replace(swaps=0), [1, 5, 6], skill=0).hold)
 
     def test_the_field_for_those_who_watch(self):
         board = Board().rise((3,))
@@ -256,9 +263,23 @@ class EngineTest(unittest.TestCase):
         slow, weak = adaptive.target({1}, now=20, limit=240)
         self.assertGreater(pace, slow)
         self.assertEqual(adaptive.target({2}, now=20, limit=42)[0], 42)
-        # Who is about to lose is pressed less, and the bot tries harder if it is itself.
-        self.assertLess(adaptive.target({2}, now=20, limit=240, lead=.5)[1],
-                        adaptive.target({2}, now=20, limit=240, lead=-.5)[1])
+        # It tries harder while it is about to lose, and does not let go while it is about to win.
+        even, danger, ahead = (adaptive.target({2}, now=20, limit=240, lead=lead) for lead in (0, -.5, .5))
+        self.assertGreater(danger, even)
+        self.assertEqual(ahead, even)
+
+    def test_it_does_not_play_by_fits_and_starts(self):
+        adaptive, before = Adaptation(), None
+        adaptive.begin({1: "even"}, start=0)
+        for now in range(60):
+            adaptive.samples[1].placed.extend((now, now + .5))
+            if now % 9 == 4:
+                adaptive.samples[1].sent.append((now, 5))
+            target = adaptive.target({1}, now + .5, limit=600)
+            if now > 15:
+                self.assertAlmostEqual(target[0] / before[0], 1, delta=.1)
+                self.assertAlmostEqual(target[1], before[1], delta=.1)
+            before = target
 
     def test_speed_has_to_do_what_skill_cannot(self):
         adaptive = Adaptation()
@@ -297,25 +318,45 @@ class EngineTest(unittest.TestCase):
         for each in bots:
             self.assertAlmostEqual(each, 60, delta=1)
 
-    def test_a_weak_bot_still_builds_a_tidy_field(self):
-        """It sends next to nothing, yet does not put pieces just anywhere."""
-        chance, bag = random.Random(5), Bag(5)
-        state, queue, pieces, holes, lines = State(pack(Board().rows)), [], 60, 0, 0
+    def build(self, skill, pieces=80, seed=5):
+        """Alone, without garbage: how many pieces make a hole, the rows and the fours."""
+        chance, bag = random.Random(seed), Bag(seed)
+        state, queue, holes, clears = State(pack(Board().rows)), [], 0, []
         for _ in range(pieces):
             queue += [bag.next() for _ in range(4 - len(queue))]
-            move = choose(state, queue[:3], random=chance, **manner(0))
-            held = state.held
-            if move.hold:
-                held = queue[0]
-                if state.held is None:
-                    queue.pop(0)
-            queue.pop(0)
-            there, cleared = put(state.field, SHAPES[move.kind][move.turn], move.place)
-            holes += max(0, features(there)[0] - features(state.field)[0])
-            lines += cleared
-            state = State(there, held)
-        self.assertLess(holes / pieces, .4)
-        self.assertGreater(lines, pieces / 5)
+            before = features(state.field)[0]
+            state, lines, _ = self.move(state, queue, random=chance, skill=skill)
+            holes += features(state.field)[0] > before
+            clears.append(lines)
+        return holes, sum(clears), clears.count(4)
+
+    def test_it_builds_up_without_holes(self):
+        """Who is no beginner leaves hardly any, and who knows a little more builds for four rows."""
+        holes, rows, _ = self.build(1 / 3)
+        self.assertLess(holes, 8)
+        self.assertGreater(rows, 24)
+        holes, _, fours = self.build(2 / 3)
+        self.assertLess(holes, 5)
+        self.assertGreater(fours, 2)
+
+    def test_who_knows_more_thinks_further(self):
+        beginner, other = taste(skill_for(.05)), taste(skill_for(.3))
+        self.assertLess(beginner[0]["width"] * beginner[0]["depth"], other[0]["width"] * other[0]["depth"])
+        self.assertGreater(beginner[1][0], other[1][0])             # minds holes less
+
+    def test_it_counts_the_pieces_of_a_bag(self):
+        bot = Bot(["127.0.0.1"], 1, "bot", "Tet4Bot", tls=False)
+        order = [Bag(9)]
+        order = [order[0].next() for _ in range(40)]
+        bot.round_bag = Bag(9)
+        for _ in range(10):
+            bot.draw()
+        bot.upcoming = bot.preview.popleft()
+        for come in range(1, 20):
+            bot.advance_piece()
+            for bot.sees in (2, 6):
+                known = come + bot.sees
+                self.assertEqual(bot.left(), set(order[known:known + 7 - known % 7]))
 
     def test_who_may_play_whom_and_where_somebody_new_goes(self):
         for teams in ([0, 0], [1, 2], [1, 1, 2], [0, 1], [0, 1, 2], [0, 0, 3], [1, 2, 3, 3]):
@@ -327,18 +368,21 @@ class EngineTest(unittest.TestCase):
             [0, 3, 1, 2, 2, 1])
 
     def test_bots_drive_each_other_on_until_somebody_falls_behind(self):
-        def play(adaptive, others, first):
+        def play(adaptive, others, first, pieces=20):
             adaptive.begin(dict(enumerate(others)), start=0)
             for sample in adaptive.samples.values():
-                sample.placed.extend(range(20))
+                sample.placed.extend(20 * at / pieces for at in range(pieces))
+                sample.sent.append((1, pieces))
             adaptive.finish([SimpleNamespace(member=name, rank=rank, left=False, void=False) for rank, name
                              in enumerate((*others[:first], "bot", *others[first:]), 1)], "bot", 20)
 
-        adaptive = Adaptation()
+        adaptive, steady = Adaptation(), Adaptation()
         for turn in range(12):
-            play(adaptive, ["other"], turn % 2)
-        self.assertGreater(adaptive.drive, 1)
-        play(adaptive, ["other", "guest"], 1)               # with somebody new it starts again
+            play(steady, ["other"], turn % 2)
+            play(adaptive, ["other"], turn % 2, pieces=20 + 10 * turn)
+        self.assertGreater(steady.drive, 0)
+        self.assertGreater(adaptive.drive, steady.drive)        # the other goes along
+        play(adaptive, ["other", "guest"], 1)                   # with somebody new it starts again
         self.assertLess(adaptive.drive, .2)
         for turn in range(6):
             play(adaptive, ["other", "guest"], turn % 2)
@@ -355,11 +399,6 @@ class EngineTest(unittest.TestCase):
         bot.inventory = [0]
         bot.use_item(wire)
         self.assertEqual({to for name, to in said if name == "Room_OrderTypeItemUseTetris"}, {0, 1, 2})
-
-    def test_more_skill_thinks_more_and_slips_less(self):
-        less, more = manner(skill_for(.1)), manner(skill_for(.3))
-        self.assertLess(less["width"] * less["depth"], more["width"] * more["depth"])
-        self.assertGreater(less["slips"], more["slips"])
 
     def test_gravity_and_lock_use_time(self):
         board = Board()
