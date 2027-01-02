@@ -68,12 +68,15 @@ Between moves that are about as good it takes one or another, so no two games ar
 
 **How well it plays.** About as well as the others, so that both sides win rounds: [adaptive.py](bot/adaptive.py).
 
-- From the pieces they place and the rows they send it takes their speed and the skill it needs. With less skill it
-  looks less far ahead and slips more often.
+- From the pieces they place and what they clear it takes their speed and the skill it needs, before each piece, mostly
+  from the last twelve seconds. A clear counts as between two players, since with six in the room it sends fewer rows.
+  In a room with several the strongest count most, and team mates do not.
+- With less skill it looks less far ahead, cares less for sending rows and more for a tidy field, and is a little less
+  exact. It is never slower than the others, and faster than the slow ones.
 - In a round, whoever stands higher is pressed less, and it tries harder if that is itself.
-- From round to round it tries harder after it has lost and less after it has won. A beginner should win about every other
-  round, somebody very strong about one of three.
-- Against the strongest it does all it can, as fast as keys and its computer allow, or up to `--speed`.
+- From round to round it tries harder after it has lost and less after it has won.
+- As long as nobody falls behind, each round is a little harder than the last. It does not know who else is a bot, so
+  bots among themselves soon play as well and as fast as they can, up to `--speed`. With somebody new it starts again.
 
 | `bot/` | |
 |---|---|

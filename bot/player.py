@@ -46,6 +46,22 @@ def supported(options):
     return len(options) >= 5 and options[0] in "NY" and options[1] == "0" and options[4] == "M"
 
 
+def can_play(teams):
+    """Two sides at least; players without a team meet teams only if each of these is a single
+    player (0x576fd0)."""
+    members = [team for team in teams if team]
+    if len(members) < len(teams):
+        return len(teams) > 1 and len(set(members)) == len(members)
+    return len(set(members)) > 1
+
+
+def team_for(teams, own):
+    """Where the host puts somebody new: into the smallest team, of equal ones its own; if there is
+    only one, into the next; 0 if nobody is in a team (0x574050)."""
+    used = sorted(set(teams) - {0}, key=lambda team: (teams.count(team), team != own, team))
+    return used[0] % 3 + 1 if len(used) == 1 else used[0] if used else 0
+
+
 class Bot:
     def __init__(self, hosts, channel, account, nick, controllers=(), tls=True, seed=None,
                  speed=None):
@@ -215,17 +231,17 @@ class Bot:
         return [self.members.get(seat, "") if seat not in self.watching else ""
                 for seat in range(6)]
 
+    def teams_of(self, players):
+        return [self.teams.get(seat, 0) for seat, name in enumerate(players) if name]
+
     def start_round(self):
         if not self.game or self.room_host != self.nickname or self.seat is None:
             raise Failure("Only the room host can start.")
         if self.round_active or not supported(self.room_options):
             raise Failure("Wait for an Item or No Item round without a map.")
         players = self.room_players()
-        if sum(bool(member) for member in players) < 2:
-            raise Failure("The room needs at least two players.")
-        teams = {self.teams.get(seat, 0) for seat, name in enumerate(players) if name}
-        if teams != {0} and (0 in teams or len(teams) < 2):
-            raise Failure("Assign everyone to at least two teams, or select free-for-all.")
+        if not can_play(self.teams_of(players)):
+            raise Failure("The teams cannot play each other.")
         self.game.say("Room_OrderTypeLetsGameStartTetris", seat=self.seat,
                       players=players, teams=[self.teams.get(seat, 0) for seat in range(6)],
                       map="노맵", cells=offer_piece_seed(), _5=1)
@@ -242,11 +258,7 @@ class Bot:
             return
         if now < self.room_change_at + AUTO_START_DELAY or now < self.start_attempt_at:
             return
-        players = self.room_players()
-        if sum(bool(member) for member in players) < 2:
-            return
-        teams = {self.teams.get(seat, 0) for seat, name in enumerate(players) if name}
-        if teams != {0} and (0 in teams or len(teams) < 2):
+        if not can_play(self.teams_of(self.room_players())):
             return
         self.start_attempt_at = now + 1
         try:
@@ -371,6 +383,10 @@ class Bot:
                         self.seat = body.seat
                     elif self.seat is not None:             # Tet4.exe shows nobody who does not
                         self.share_board(wire, body.seat)   # introduce itself (0x00574050)
+                        team = team_for([self.teams.get(seat, 0) for seat in self.members],
+                                        self.teams.get(self.seat, 0))
+                        if team and self.room_host == self.nickname and not self.round_active:
+                            wire.say("Room_OrderTypeTeamSetAutoTetris", seat=body.seat, team=team)
                     self.room_changed()
                 elif event == "Room_DeleteMemberToC":
                     if body.member == self.nickname:
@@ -419,6 +435,9 @@ class Bot:
                     if body.seat in self.players and body._2 < len(CLEAR_LINES):
                         total = self.remote_lines.get(body.seat, 0)
                         self.remote_lines[body.seat] = total + CLEAR_LINES[body._2]
+                        self.saw_attack(body.seat, mino.sent(body._2, 2, 0))
+                elif event == "Room_OrderTypeComboTetris":
+                    self.saw_attack(body.seat, mino.sent_by_combo(min(body._1, 10) + 1, 2, 0))
                 elif event == START:
                     self.begin_round(wire, body)
                 elif event == OUT:
@@ -495,11 +514,13 @@ class Bot:
             return
         if body.seat not in self.opponents() or not 1 <= lines <= 20 or not 0 <= hole < 10:
             return
-        if sample := self.adaptation.samples.get(body.seat):
-            sample.garbage.append((time.monotonic(), lines))
         if self.seat not in self.players:
             return
         self.raise_field(wire, lines, hole)
+
+    def saw_attack(self, seat, rows):
+        if rows and (sample := self.adaptation.samples.get(seat)):
+            sample.sent.append((time.monotonic(), rows))
 
     def raise_field(self, wire, lines, hole):
         for _ in range(lines):
@@ -594,7 +615,7 @@ class Bot:
         if self.effect_on(22, now) and item not in (7, 17, 22):
             team = self.round_teams.get(target, 0)
             others = {seat for seat in self.players if self.round_teams.get(seat) == team} if team else (
-                self.players - {self.seat})
+                self.opponents() if target != self.seat else set())     # its own are its own (0x574ec0)
             targets = sorted(others - {target}) + targets
         amplified = self.effect_on(21, now)
         for i, seat in enumerate(targets):
@@ -699,6 +720,7 @@ class Bot:
                 self.use_item(wire)
             kind, marks = self.advance_piece()
         elapsed = max(time.monotonic() - start, .001)
+        sent *= len(self.adaptation.samples)        # counted for each opponent (0x572900)
         # The last one left reports out=0 (the desktop judge), not a top-out.
         out = 1 if self.overflow else 0
         wire.say(OUT, seat=seat, out=out, lines=self.cleared_lines, tetrises=tetrises, tspins=tspins,
@@ -728,11 +750,9 @@ class Bot:
 
     def adaptive_target(self, now):
         opponents = self.players & self.adaptation.samples.keys()
-        selected = {self.controller} if self.controller else self.controllers
-        preferred = {seat for seat in opponents if self.adaptation.samples[seat].name in selected}
-        others = [self.fields[seat].height() for seat in self.opponents()]
-        lead = (min(others) - self.board.height()) / HEIGHT if others else 0
-        return self.adaptation.target(preferred or opponents, now, self.ppm, lead, self.sees)
+        others = [self.fields[seat].height() for seat in opponents]
+        lead = (sum(others) / len(others) - self.board.height()) / HEIGHT if others else 0
+        return self.adaptation.target(opponents, now, self.ppm, lead, self.sees)
 
     def change_team(self, team):
         self.teams[self.seat] = team
