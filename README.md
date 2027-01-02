@@ -64,6 +64,14 @@ What it is for is what this game pays for: four rows, T-spins with one to three 
 another, and combos. Other pieces are turned into gaps where that helps the field. An empty field sends nothing of its own
 here (0x4e3650), and only a T counts as a spin (0x57d940). The bot still empties the field when it sees a way.
 
+When the others stand high it counts more what a move sends at once, and while they stand low it builds. Garbage comes
+at once in this game and cannot be countered, so the best defence is to send first.
+
+**What it does not do.** The openers of guides, such as TKI or the DT Cannon. It was tried: a DT Cannon that never fails,
+eleven rows with seventeen pieces, won no more often than what the bot does by itself, which is to build up and then
+clear row after row, since a combo sends up to four rows with each piece here. To teach the network on 14,000 fields from the
+guides of Hard Drop did not make it stronger either.
+
 Between moves that are about as good it takes one or another, so no two games are the same.
 
 **How well it plays.** About as well as the others, so that both sides win rounds: [adaptive.py](bot/adaptive.py).

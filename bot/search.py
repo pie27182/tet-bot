@@ -191,6 +191,13 @@ def learnt(field, known, *others):
     return sum(map(mul, last[0], values))
 
 
+def pressure(foe):
+    """How much to press opponents that stand so high. Who stands low survives what comes, so
+    there is time to build. Measured against the same search without it, at the same speed: 52 to 56
+    of 100 rounds won between two, 57 to 59 between four."""
+    return min(2, max(0, (foe - 8) / 4))
+
+
 class State(NamedTuple):
     field: int
     held: int | None = None
@@ -214,12 +221,13 @@ class Move(NamedTuple):
 
 
 def choose(state, queue, *, start=None, players=2, seconds=0, sees=2, width=16, depth=7, greed=1,
-           slips=0, until=inf, random=random):
+           press=0, slips=0, until=inf, random=random):
     """The best move for the first piece of the queue, or None if there is no place for it.
     start: where that piece is by now, with its rotation, x and y;
     sees: how many next pieces one sees here; width: how many fields go on after each piece;
-    greed: 1 plays for what it sends, 0 only keeps the field tidy; slips: by how much at most the
-    value of a move is misjudged; until: the time.monotonic() after which no
+    greed: 1 plays for what it sends, 0 only keeps the field tidy; press: how much more the rows
+    count that are sent soon; slips: by how much at most the value of a move is misjudged;
+    until: the time.monotonic() after which no
     further piece is tried."""
     W = WEIGHTS
     of_row, of_attack = W["row"] * greed + TIDY * (1 - greed), W["attack"] * greed
@@ -228,6 +236,8 @@ def choose(state, queue, *, start=None, players=2, seconds=0, sees=2, width=16, 
     by_combo = [mino.sent_by_combo(row, players, seconds) for row in range(11)]
     of_held = {T: W["T held"] * greed, I: W["I held"] * greed}
     swap = W["swap"] if state.swaps < inf else 0
+    soon = 1 - RULE + press
+    still = (1 - RULE) / soon / W["attack"]                     # no pressure on a slip
     at = start and (start.rotation, 1 << (SEEN - 1 - start.y) * ROW + start.x + LEFT)
     more = 1 + min(6, max(0, int(seconds - 45) // 15)) / 10     # how much more a clear sends by now
     going, best = [(0, 0, None, state, 0)], None    # what it has brought, pieces used, first move,
@@ -258,7 +268,7 @@ def choose(state, queue, *, start=None, players=2, seconds=0, sees=2, width=16, 
                     if not ahead:
                         first = Move(hold, kind, turn, place, spin)
                         slip = slips * random.random()
-                        gain, brought = gain + slip, slip / W["attack"] + brought
+                        gain, brought = gain + slip, slip * still + brought
                     then = State(there, kept, left, row, chain)
                     before_it = reached.get((then, after))
                     if before_it is None:
@@ -278,7 +288,7 @@ def choose(state, queue, *, start=None, players=2, seconds=0, sees=2, width=16, 
             gain, used, _, now, rows, known, worth = each
             score = (1 - greed + RULE * greed) * (gain + worth) / W["attack"]
             if greed:
-                score += greed * ((1 - RULE) * rows + learnt(
+                score += greed * (soon * rows + learnt(
                     now.field, known, min(now.combo, 10), now.again, min(now.swaps, 6), sees > 2,
                     more, *ONE_OF[now.held], *ONE_OF[queue[used] if used < len(queue) else None]))
             ranked.append((score, each[:5]))

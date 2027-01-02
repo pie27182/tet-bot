@@ -19,7 +19,7 @@ from bot.player import Bot, OUT, START, can_play, team_for
 from bot.engine import Bag, Board, Falling, GameRandom, Placement
 from bot.protocol import (SHARED_BAG, Failure, confirmed_piece_seed,
                              json_request, send_json)
-from bot.search import ONE_OF, SHAPES, Move, State, choose, features, learnt, pack, places, put
+from bot.search import ONE_OF, SHAPES, Move, State, choose, features, learnt, pack, places, pressure, put
 from bot.watched import LAYOUT, field
 
 from .support import ServerTest
@@ -176,6 +176,20 @@ class EngineTest(unittest.TestCase):
         _, lines, spin = self.play(drawn("..#.......", "...#######", "##.#######", "#..#######",
                                          "##.#######"), [0])
         self.assertEqual((lines, spin), (3, 2))
+
+    def test_it_sends_now_when_the_other_stands_high(self):
+        """Two rows now, or wait for the I that makes four of it?"""
+        self.assertEqual([pressure(foe) for foe in (0, 8, 12, 20)], [0, 0, 1, 2])
+        chance, now = random.Random(3), [0, 0]
+        for _ in range(40):
+            rows = [(0,) * 10] * 12 + [tuple(int(x != 4 and chance.random() < .97) for x in range(10))] * 8
+            state = State(pack(rows), None, 5)
+            queue = [chance.randrange(7) for _ in range(3)]
+            for at, press in enumerate((0, 2)):
+                move = choose(state, queue, press=press)
+                lines = put(state.field, SHAPES[move.kind][move.turn], move.place)[1]
+                now[at] += mino.sent(mino.kind(lines, move.spin, False), 2, 0)
+        self.assertGreaterEqual(now[1], now[0])
 
     def test_it_makes_four_rows_and_an_empty_field(self):
         after, lines, _ = self.play(drawn(*["####.#####"] * 4), [2])

@@ -748,10 +748,13 @@ class Bot:
         if (item := items.roll(combo, self.random)) is not None:
             self.mark_next(item + 0x10)
 
+    def foes_height(self):
+        heights = [self.fields[seat].height() for seat in self.opponents()]
+        return sum(heights) / len(heights) if heights else 0
+
     def adaptive_target(self, now):
         opponents = self.players & self.adaptation.samples.keys()
-        others = [self.fields[seat].height() for seat in opponents]
-        lead = (sum(others) / len(others) - self.board.height()) / HEIGHT if others else 0
+        lead = (self.foes_height() - self.board.height()) / HEIGHT if opponents else 0
         return self.adaptation.target(opponents, now, self.ppm, lead, self.sees)
 
     def change_team(self, team):
@@ -789,7 +792,8 @@ class Bot:
         now = time.monotonic()
         return await asyncio.to_thread(
             search.choose, state, [piece.kind, *self.seen()], start=piece, players=len(self.players),
-            seconds=now - self.began, sees=self.sees, until=now + 20 / pace, **manner(skill))
+            seconds=now - self.began, sees=self.sees, until=now + 20 / pace,
+            press=search.pressure(self.foes_height()), **manner(skill))
 
     async def place(self, wire, falling, chain, streak):
         last = at = born = time.monotonic()
