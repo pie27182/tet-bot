@@ -332,7 +332,11 @@ class BotTest(ServerTest):
         await self.eventually(lambda: bot.room_id is None)
         self.invite(controller, room)
         await self.eventually(lambda: bot.room_id == room and bot.seat is not None)
+        controller.room.say("Room_OrderTypeTeamSetAutoTetris", seat=1, team=3)
+        await controller.room.hear("Room_OrderTypeChangeTeamTetris")
         await stranger.join_room(room)
+        shown = await stranger.room.hear("Room_OrderTypeBasicDataTetris")
+        self.assertEqual((shown.seat, shown.to, shown._1, shown._3), (1, 2, 0, 3))
         controller.room.say("Room_OrderTypeLetsGameStartTetris",
                             players=["captain", "Tet4Bot", "", "", "", ""], teams=[0] * 6)
         await controller.room.hear(START)
