@@ -438,6 +438,25 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(mino.sent(4, 2, 75), 6)
         self.assertEqual(mino.sent_by_combo(5, 6, 10), 1)
 
+    def test_it_moves_at_once_when_its_piece_already_lies(self):
+        """A slow one thinks for a while first, but here the piece would lock before it has moved."""
+        async def place(kind):
+            bot = Bot(["127.0.0.1"], 1, "bot", "Tet4Bot", tls=False)
+            bot.seat, bot.players, bot.fields = 0, {0, 1}, {1: Board()}
+            bot.board, bot.falling = drawn(*["####......"] * 20), Falling(kind)
+            for _ in range(10):
+                bot.draw()
+            bot.upcoming = bot.preview.popleft()
+            bot.adaptive_target = lambda now: (40, 1)
+            self.assertTrue(await bot.place(None, bot.falling, False, 0))
+            self.assertGreater(bot.falling.piece.y, 14)
+
+        async def all_of_them():
+            await asyncio.gather(*map(place, range(7)))
+
+        with mock.patch("bot.player.triangular", return_value=1):
+            asyncio.run(all_of_them())
+
 
 class BotTest(ServerTest):
     async def eventually(self, predicate):

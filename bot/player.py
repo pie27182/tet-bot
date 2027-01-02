@@ -827,7 +827,7 @@ class Bot:
         pause = min(.075, max(FRAME, 4.5 / pace))
         beat = 60 / pace * triangular(.6, 1.4)      # nobody is as even as a clock
         thought, move, keys, expected = None, None, (), None
-        may_hold = True
+        may_hold, moved = True, False
         while self.opponents() and not self.overflow and self.falling is falling:
             now = time.monotonic()
             if self.item_round:
@@ -859,15 +859,16 @@ class Bot:
                     if not keys:
                         thought = None              # it fell past the way there
                         continue
-                    if at == born:                  # it thinks first, then it moves, as people do
-                        at = min(born + beat - pause * len(keys), born + WAIT * mino.fall(level) / 1000)
+                    if not moved:                   # it thinks first, then it moves, as people do
+                        rows = min(WAIT, HEIGHT - board.height())       # the higher it stands the sooner
+                        at = born + min(beat - pause * len(keys), rows * mino.fall(level) / 1000)
                 else:
                     keys = ("drop",) if piece.kind == TON else ()
             now = time.monotonic()
             action = None
             due = max(at, born + beat) if keys[:1] == ("drop",) else at
             if keys and now >= due:
-                action, keys = keys[0], keys[1:]
+                action, keys, moved = keys[0], keys[1:], True
                 due = at = now + (pause / 2 if action == "down" else pause)
             if action and action != "drop":
                 expected = board.control(piece, action)
