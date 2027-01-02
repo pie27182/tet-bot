@@ -7,11 +7,12 @@ import time
 from base64 import b64encode
 from collections import deque
 from math import inf
+from random import triangular
 
 import mino
 
 from . import items, search
-from .adaptive import Adaptation, manner
+from .adaptive import Adaptation
 from .engine import HEIGHT, HIDDEN, LOOKAHEAD, TON, Bag, Board, Falling, Placement
 from .protocol import (SHARED_BAG, Failure, Wire, check, confirmed_piece_seed,
                        directory, json_request, log_in, offer_piece_seed, send_json)
@@ -26,6 +27,7 @@ OUT = "Room_OrderTypeIWillDieTetris"
 SPEED = "Room_OrderTypeSetSpeedLevelTetris"
 COUNTDOWN = 3
 FRAME = 1 / 60                                  # seconds: no key follows faster than the picture
+WAIT = 3                                        # rows that a piece may fall while it thinks
 SWAPS = {"P": 6, "S": 7}                        # of hold in such a room, else 5 (0x591b40)
 USAGE = ("create [items]", "leave", "team 0/1/2/3", "status", "release", "help")
 COMMANDS = frozenset(entry.split()[0] for entry in USAGE)
@@ -106,6 +108,7 @@ class Bot:
         self.reflecting = []
         self.upcoming = None
         self.preview = deque()
+        self.drawn = []                         # all pieces of this round so far
         self.marks = {}
         self.blind = 0
         self.bomb_at = 0
@@ -658,7 +661,9 @@ class Bot:
 
     async def play_round(self, wire, seat):
         await asyncio.sleep(COUNTDOWN)
-        self.preview = deque(self.round_bag.next() for _ in range(LOOKAHEAD))
+        self.drawn, self.preview = [], deque()
+        for _ in range(LOOKAHEAD):
+            self.draw()
         self.upcoming = self.preview.popleft()
         kind, marks = self.advance_piece()
         tetrises = tspins = streak = sent = 0
@@ -729,9 +734,19 @@ class Bot:
                  attack_speed=sent * 60 / elapsed)
         self.players.discard(seat)
 
+    def draw(self):
+        self.drawn.append(self.round_bag.next())
+        self.preview.append(self.drawn[-1])
+
+    def left(self):
+        """What is still in the bag after the pieces one sees. Who counts those that came knows it:
+        each bag has one of each."""
+        come = len(self.drawn) - 1 - len(self.preview) + len(self.seen())
+        return {*range(TON)} - {*self.drawn[come - come % TON:come]}
+
     def advance_piece(self):
         kind, marks = self.upcoming, self.marks
-        self.preview.append(self.round_bag.next())
+        self.draw()
         self.upcoming = self.preview.popleft()
         self.marks = {}
         return kind, marks
@@ -771,7 +786,7 @@ class Bot:
         if self.held is None:
             replacement = self.upcoming
             self.upcoming = self.preview.popleft()
-            self.preview.append(self.round_bag.next())
+            self.draw()
         else:
             replacement = self.held
             self.swaps -= 1
@@ -791,20 +806,33 @@ class Bot:
                              streak, chain)
         now = time.monotonic()
         return await asyncio.to_thread(
-            search.choose, state, [piece.kind, *self.seen()], start=piece, players=len(self.players),
-            seconds=now - self.began, sees=self.sees, until=now + 20 / pace,
-            press=search.pressure(self.foes_height()), **manner(skill))
+            search.choose, state, [piece.kind, *self.seen()], left=self.left(), start=piece,
+            players=len(self.players), seconds=now - self.began, sees=self.sees, skill=skill,
+            press=search.pressure(self.foes_height()), until=now + 20 / pace)
+
+    def level(self, now):
+        """How fast pieces fall: as far as the best of those who play has come."""
+        other_lines = [count for other, count in self.remote_lines.items() if other in self.players]
+        level = min(14, max([self.cleared_lines, *other_lines]) // 10)
+        if self.item_round:
+            if self.effect_on(3, now):
+                level += max(2, 5 - level // 2)
+            if self.effect_on(18, now):
+                level -= 1 if level < 4 else 3
+        return min(14, level)
 
     async def place(self, wire, falling, chain, streak):
         last = at = born = time.monotonic()
         pace, skill = self.adaptive_target(born)
         pause = min(.075, max(FRAME, 4.5 / pace))
+        beat = 60 / pace * triangular(.6, 1.4)      # nobody is as even as a clock
         thought, move, keys, expected = None, None, (), None
-        may_hold = True
+        may_hold, moved = True, False
         while self.opponents() and not self.overflow and self.falling is falling:
             now = time.monotonic()
             if self.item_round:
                 self.tick_items(wire, now)
+            level = self.level(now)
             dark = self.item_round and self.effect_on(4, now)
             board, piece = self.board, falling.piece
             if (board, self.upcoming, dark) != thought:
@@ -831,22 +859,17 @@ class Bot:
                     if not keys:
                         thought = None              # it fell past the way there
                         continue
+                    if not moved:                   # it thinks first, then it moves, as people do
+                        rows = min(WAIT, HEIGHT - board.height())       # the higher it stands the sooner
+                        at = born + min(beat - pause * len(keys), rows * mino.fall(level) / 1000)
                 else:
                     keys = ("drop",) if piece.kind == TON else ()
             now = time.monotonic()
             action = None
-            due = max(at, born + 60 / pace) if keys[:1] == ("drop",) else at
+            due = max(at, born + beat) if keys[:1] == ("drop",) else at
             if keys and now >= due:
-                action, keys = keys[0], keys[1:]
+                action, keys, moved = keys[0], keys[1:], True
                 due = at = now + (pause / 2 if action == "down" else pause)
-            other_lines = [count for other, count in self.remote_lines.items() if other in self.players]
-            level = min(14, max([self.cleared_lines, *other_lines]) // 10)
-            if self.item_round:
-                if self.effect_on(3, now):
-                    level += max(2, 5 - level // 2)
-                if self.effect_on(18, now):
-                    level -= 1 if level < 4 else 3
-                level = min(14, level)
             if action and action != "drop":
                 expected = board.control(piece, action)
             if falling.step(board, now - last, level, action):

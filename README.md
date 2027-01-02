@@ -54,9 +54,11 @@ equipped player of the round has it: five times and two pieces if nobody bought 
 pieces, and takes the move that leads to the best one: [search.py](bot/search.py). Which field is good it has learnt:
 
 - A small neural network, [network.json](bot/network.json), says how many rows a field will still send. It learnt that
-  from millions of fields in games of the bot against itself.
-- [weights.json](bot/weights.json) finds the fields worth showing to it, and counts a little beside it. These numbers
-  come from games against itself, too.
+  from millions of fields in games of the bot against itself. It knows which pieces the bag still has, as everybody does
+  who counts: each bag has one of each.
+- [weights.json](bot/weights.json) finds the fields worth showing to it, and counts beside it. It has the numbers of four
+  players: a beginner, one that keeps its field tidy, one that builds up for four rows, and one that knows everything.
+  With less skill the bot plays like these, or like something between two of them.
 
 The rest are rules: where a piece can go, what a clear sends, and how well to play against whom.
 
@@ -74,17 +76,23 @@ guides of Hard Drop did not make it stronger either.
 
 Between moves that are about as good it takes one or another, so no two games are the same.
 
-**How well it plays.** About as well as the others, so that both sides win rounds: [adaptive.py](bot/adaptive.py).
+**How well it plays.** About as well as the others, so that it wins no more than its share of the rounds, half of them
+between two: [adaptive.py](bot/adaptive.py).
 
-- From the pieces they place and what they clear it takes their speed and the skill it needs, before each piece, mostly
-  from the last twelve seconds. A clear counts as between two players, since with six in the room it sends fewer rows.
-  In a room with several the strongest count most, and team mates do not.
-- With less skill it looks less far ahead, cares less for sending rows and more for a tidy field, and is a little less
-  exact. It is never slower than the others, and faster than the slow ones.
-- In a round, whoever stands higher is pressed less, and it tries harder if that is itself.
-- From round to round it tries harder after it has lost and less after it has won.
-- As long as nobody falls behind, each round is a little harder than the last. It does not know who else is a bot, so
-  bots among themselves soon play as well and as fast as they can, up to `--speed`. With somebody new it starts again.
+- From the pieces they place and what they clear it takes their speed and the skill it needs, before each piece: the
+  speed from the last twelve seconds, the rows from the last forty. A clear counts as between two players, since with
+  six in the room it sends fewer rows. Team mates do not count.
+- It is about a tenth faster than the slowest of the others, and more only if it takes more to send as many rows as the
+  strongest. It thinks, then moves and drops, and no two pieces take the same time.
+- It does not lose on purpose. With less skill it knows less and looks less far ahead, but makes no mistakes by chance:
+  against most players it builds up neatly, and only for beginners it leaves holes, about as many as they do. At every
+  skill it takes the rows that it can send, and presses who stands high.
+- While it stands higher than the others it tries harder, but never less because it is winning.
+- From round to round it tries harder after it has won less than its share, and less after it has won more.
+- In the first round with somebody new only they count, so it comes to their level at once. Whoever came last three
+  times in a row gets such a round, too, and later less often.
+- It does not know who else is a bot. Bots among themselves drive each other on until they play as well and as fast as
+  they can, up to `--speed`, but only while everybody in the room comes along. So they do not run away from a player.
 
 | `bot/` | |
 |---|---|
