@@ -369,6 +369,8 @@ class Bot:
                     self.room_host = body.host
                     if body.member == self.nickname:
                         self.seat = body.seat
+                    elif self.seat is not None:             # Tet4.exe shows nobody who does not
+                        self.share_board(wire, body.seat)   # introduce itself (0x00574050)
                     self.room_changed()
                 elif event == "Room_DeleteMemberToC":
                     if body.member == self.nickname:
@@ -622,8 +624,8 @@ class Bot:
         board = self.board if playing else Board()
         held = self.inventory if playing and self.item_round else []
         wire.say("Room_OrderTypeBasicDataTetris", seat=self.seat, _1=int(playing),
-                 _2=int(self.round_active), _3=self.round_teams.get(self.seat, 0), _4=len(held),
-                 _6=held + [0] * (12 - len(held)),
+                 _2=int(self.round_active), _3=(self.round_teams or self.teams).get(self.seat, 0),
+                 _4=len(held), _6=held + [0] * (12 - len(held)),
                  _7=[cell for row in board.rows[HIDDEN:] for cell in row],
                  _8=[cell for row in board.rows[:HIDDEN] for cell in row],
                  _11=255, _12=self.cleared_lines, to=to, combo=min(self.longest_combo, 255))
