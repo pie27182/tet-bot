@@ -64,16 +64,27 @@ What it is for is what this game pays for: four rows, T-spins with one to three 
 another, and combos. Other pieces are turned into gaps where that helps the field. An empty field sends nothing of its own
 here (0x4e3650), and only a T counts as a spin (0x57d940). The bot still empties the field when it sees a way.
 
+When the others stand high it counts more what a move sends at once, and while they stand low it builds. Garbage comes
+at once in this game and cannot be countered, so the best defence is to send first.
+
+**What it does not do.** The openers of guides, such as TKI or the DT Cannon. It was tried: a DT Cannon that never fails,
+eleven rows with seventeen pieces, won no more often than what the bot does by itself, which is to build up and then
+clear row after row, since a combo sends up to four rows with each piece here. To teach the network on 14,000 fields from the
+guides of Hard Drop did not make it stronger either.
+
 Between moves that are about as good it takes one or another, so no two games are the same.
 
 **How well it plays.** About as well as the others, so that both sides win rounds: [adaptive.py](bot/adaptive.py).
 
-- From the pieces they place and the rows they send it takes their speed and the skill it needs. With less skill it
-  looks less far ahead and slips more often.
+- From the pieces they place and what they clear it takes their speed and the skill it needs, before each piece, mostly
+  from the last twelve seconds. A clear counts as between two players, since with six in the room it sends fewer rows.
+  In a room with several the strongest count most, and team mates do not.
+- With less skill it looks less far ahead, cares less for sending rows and more for a tidy field, and is a little less
+  exact. It is never slower than the others, and faster than the slow ones.
 - In a round, whoever stands higher is pressed less, and it tries harder if that is itself.
-- From round to round it tries harder after it has lost and less after it has won. A beginner should win about every other
-  round, somebody very strong about one of three.
-- Against the strongest it does all it can, as fast as keys and its computer allow, or up to `--speed`.
+- From round to round it tries harder after it has lost and less after it has won.
+- As long as nobody falls behind, each round is a little harder than the last. It does not know who else is a bot, so
+  bots among themselves soon play as well and as fast as they can, up to `--speed`. With somebody new it starts again.
 
 | `bot/` | |
 |---|---|

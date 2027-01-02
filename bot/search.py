@@ -7,7 +7,7 @@ three of wall; and three rows of floor. So all places of a piece are found at on
 import json
 import random
 from heapq import nlargest
-from math import inf, log
+from math import inf
 from operator import itemgetter, mul
 from pathlib import Path
 from time import monotonic
@@ -29,6 +29,7 @@ ORIGINS = (1 << BASE + ROW * (ROWS - 4)) - 1
 SPAWN, FREE_ROWS = 1 << (18 + FLOOR) * ROW + 3 + LEFT, 17
 T, O, I, HALF = 0, 1, 2, (2, 5, 6)              # HALF: turned twice, the same cells again
 CLOSER, RULE = 3, .4        # the network sees so many times the width; what the weights still count
+TIDY = 10                   # what a row is worth to who sends nothing, in the unit of weights.json
 WEIGHTS = json.loads(Path(__file__).with_name("weights.json").read_text())
 OF_FIELD = tuple(WEIGHTS["field"].values())     # in the order of features()
 NETWORK = json.loads(Path(__file__).with_name("network.json").read_text())
@@ -190,6 +191,13 @@ def learnt(field, known, *others):
     return sum(map(mul, last[0], values))
 
 
+def pressure(foe):
+    """How much to press opponents that stand so high. Who stands low survives what comes, so
+    there is time to build. Measured against the same search without it, at the same speed: 52 to 56
+    of 100 rounds won between two, 57 to 59 between four."""
+    return min(2, max(0, (foe - 8) / 4))
+
+
 class State(NamedTuple):
     field: int
     held: int | None = None
@@ -212,18 +220,24 @@ class Move(NamedTuple):
                 for shift in SHIFTS[self.kind][self.turn]}
 
 
-def choose(state, queue, *, start=None, players=2, seconds=0, sees=2, width=16, depth=7, slips=0,
-           until=inf, random=random):
+def choose(state, queue, *, start=None, players=2, seconds=0, sees=2, width=16, depth=7, greed=1,
+           press=0, slips=0, until=inf, random=random):
     """The best move for the first piece of the queue, or None if there is no place for it.
     start: where that piece is by now, with its rotation, x and y;
     sees: how many next pieces one sees here; width: how many fields go on after each piece;
-    slips: by how much the value of a move is misjudged; until: the time.monotonic() after which no
+    greed: 1 plays for what it sends, 0 only keeps the field tidy; press: how much more the rows
+    count that are sent soon; slips: by how much at most the value of a move is misjudged;
+    until: the time.monotonic() after which no
     further piece is tried."""
     W = WEIGHTS
+    of_row, of_attack = W["row"] * greed + TIDY * (1 - greed), W["attack"] * greed
+    wasted, of_combo, of_chain = W["T wasted"] * greed, W["combo"] * greed, W["chain"] * greed
     sent = [mino.sent(kind, players, seconds) for kind in range(16)]
     by_combo = [mino.sent_by_combo(row, players, seconds) for row in range(11)]
-    of_held = {T: W["T held"], I: W["I held"]}
+    of_held = {T: W["T held"] * greed, I: W["I held"] * greed}
     swap = W["swap"] if state.swaps < inf else 0
+    soon = 1 - RULE + press
+    still = (1 - RULE) / soon / W["attack"]                     # no pressure on a slip
     at = start and (start.rotation, 1 << (SEEN - 1 - start.y) * ROW + start.x + LEFT)
     more = 1 + min(6, max(0, int(seconds - 45) // 15)) / 10     # how much more a clear sends by now
     going, best = [(0, 0, None, state, 0)], None    # what it has brought, pieces used, first move,
@@ -248,19 +262,19 @@ def choose(state, queue, *, start=None, players=2, seconds=0, sees=2, width=16, 
                         row, chain = combo + 1, lines == 4 or spin > 0
                         sends = sent[mino.kind(lines, spin, again)] + by_combo[min(row, 10)]
                         brought += sends
-                        gain += W["row"] * lines + W["attack"] * sends + (there == WALLS and W["empty"])
+                        gain += of_row * lines + of_attack * sends + (there == WALLS and W["empty"])
                     if kind == T and not (lines and spin):
-                        gain += W["T wasted"]
+                        gain += wasted
                     if not ahead:
                         first = Move(hold, kind, turn, place, spin)
-                        slip = slips and slips * -log(-log(random.random() or .5))
-                        gain, brought = gain + slip, slip / W["attack"] + brought
+                        slip = slips * random.random()
+                        gain, brought = gain + slip, slip * still + brought
                     then = State(there, kept, left, row, chain)
                     before_it = reached.get((then, after))
                     if before_it is None:
                         known = features(there)
-                        worth = (sum(map(mul, OF_FIELD, known)) + W["combo"] * min(row, 10)
-                                 + W["chain"] * chain + of_held.get(kept, 0))
+                        worth = (sum(map(mul, OF_FIELD, known)) + of_combo * min(row, 10)
+                                 + of_chain * chain + of_held.get(kept, 0))
                     elif before_it[0] < gain:
                         known, worth = before_it[-2:]
                     else:
@@ -272,9 +286,11 @@ def choose(state, queue, *, start=None, players=2, seconds=0, sees=2, width=16, 
         ranked = []
         for each in nlargest(width * CLOSER, reached.values(), key=lambda each: each[0] + each[-1]):
             gain, used, _, now, rows, known, worth = each
-            score = (RULE * (gain + worth) / W["attack"] + (1 - RULE) * rows + learnt(
-                now.field, known, min(now.combo, 10), now.again, min(now.swaps, 6), sees > 2, more,
-                *ONE_OF[now.held], *ONE_OF[queue[used] if used < len(queue) else None]))
+            score = (1 - greed + RULE * greed) * (gain + worth) / W["attack"]
+            if greed:
+                score += greed * (soon * rows + learnt(
+                    now.field, known, min(now.combo, 10), now.again, min(now.swaps, 6), sees > 2,
+                    more, *ONE_OF[now.held], *ONE_OF[queue[used] if used < len(queue) else None]))
             ranked.append((score, each[:5]))
         ranked = nlargest(width, ranked, key=itemgetter(0))
         best, going = ranked[0][1][2], [each for _, each in ranked]
